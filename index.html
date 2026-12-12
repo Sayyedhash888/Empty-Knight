@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
   <title>Empty Knight</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2307090e'/%3E%3Cpath d='M16 5c-6 0-9 5-9 10 0 6 4 12 9 12s9-6 9-12c0-5-3-10-9-10z' fill='%23f8f9f9'/%3E%3Cellipse cx='12.5' cy='15' rx='2' ry='3.5' fill='%230f141d'/%3E%3Cellipse cx='19.5' cy='15' rx='2' ry='3.5' fill='%230f141d'/%3E%3C/svg%3E">
   <!-- Google Fonts for Gothic Titles and clean HUD -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -25,6 +26,7 @@
           <h1 class="game-title">EMPTY KNIGHT</h1>
           <p class="game-subtitle">A web tribute to Hollow Knight</p>
           <div class="menu-options">
+            <button id="btnContinue" class="menu-button hidden">CONTINUE</button>
             <button id="btnStart" class="menu-button">ENTER HALLOWNEST</button>
             <button id="btnControls" class="menu-button">CONTROLS</button>
           </div>
@@ -38,12 +40,14 @@
           <h2 class="menu-title">CONTROLS</h2>
           <div class="controls-grid">
             <div class="control-row"><span class="control-key">A / D</span> or <span class="control-key">← / →</span><span class="control-desc">Walk Left / Right</span></div>
-            <div class="control-row"><span class="control-key">W</span> or <span class="control-key">↑</span><span class="control-desc">Look Up</span></div>
-            <div class="control-row"><span class="control-key">S</span> or <span class="control-key">↓</span><span class="control-desc">Look Down / Sit on Bench</span></div>
-            <div class="control-row"><span class="control-key">SPACE</span> or <span class="control-key">C</span><span class="control-desc">Jump / Double Jump</span></div>
-            <div class="control-row"><span class="control-key">Right Click</span> or <span class="control-key">SHIFT</span><span class="control-desc">Dash (Mothwing Cloak)</span></div>
-            <div class="control-row"><span class="control-key">Left Click</span> or <span class="control-key">Z</span><span class="control-desc">Attack (Nail Slash)</span></div>
-            <div class="control-row"><span class="control-key">E / F</span><span class="control-desc">Focus / Heal (Hold while still)</span></div>
+            <div class="control-row"><span class="control-key">W</span> or <span class="control-key">↑</span><span class="control-desc">Aim Up / Howling Wraiths</span></div>
+            <div class="control-row"><span class="control-key">S</span> or <span class="control-key">↓</span><span class="control-desc">Aim Down / Rest on Bench</span></div>
+            <div class="control-row"><span class="control-key">SPACE</span> or <span class="control-key">C</span><span class="control-desc">Jump / Wall Jump / Double Jump</span></div>
+            <div class="control-row"><span class="control-key">SHIFT</span> or <span class="control-key">X</span><span class="control-desc">Dash (Mothwing Cloak) / Right Click</span></div>
+            <div class="control-row"><span class="control-key">Z</span> or <span class="control-key">J</span><span class="control-desc">Nail Slash / Left Click</span></div>
+            <div class="control-row"><span class="control-key">Q</span><span class="control-desc">Cast Spell (costs 33 Soul)</span></div>
+            <div class="control-row"><span class="control-key">F</span><span class="control-desc">Focus / Heal (hold while still)</span></div>
+            <div class="control-row"><span class="control-key">E</span><span class="control-desc">Read Lore Tablets</span></div>
             <div class="control-row"><span class="control-key">ENTER</span> or <span class="control-key">ESC</span><span class="control-desc">Pause Game</span></div>
           </div>
           <button id="btnControlsBack" class="menu-button">BACK</button>
@@ -54,7 +58,7 @@
       <div id="dialogueBox" class="dialogue-box hidden">
         <div class="dialogue-content">
           <p id="dialogueText">...</p>
-          <span class="dialogue-prompt">Press SPACE to close</span>
+          <span class="dialogue-prompt">Press SPACE or E to close</span>
         </div>
       </div>
 

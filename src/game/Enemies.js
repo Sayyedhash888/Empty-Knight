@@ -19,8 +19,23 @@ export class Enemy {
     this.hurtTimer = 0;
     this.recoilTimer = 0;
     this.recoilVx = 0;
-    
+
+    this.state = 'active';
     this.isDead = false;
+    this.deathTimer = 0;
+    this.deathDuration = 0.4;
+    this.deathHandled = false;
+  }
+
+  // Returns true while the death animation is still playing
+  tickDeath(deltaTime) {
+    if (this.deathTimer > 0) this.deathTimer -= deltaTime;
+    return this.deathTimer > 0;
+  }
+
+  // Dormant and cinematic states must not hurt the player
+  isHarmless() {
+    return this.state === 'dormant' || this.state === 'intro' || this.state === 'roar';
   }
 
   updatePhysics(deltaTime, level) {
@@ -63,6 +78,10 @@ export class Enemy {
 
     if (this.hp <= 0) {
       this.isDead = true;
+      this.deathDuration = this.type === 'boss' ? 2.4 : 0.4;
+      this.deathTimer = this.deathDuration;
+      this.vx = 0;
+      this.recoilTimer = 0;
       sound.playHurt();
       // Drop Geo
       const geoCountMin = this.type === 'boss' ? 30 : 2;
@@ -81,7 +100,11 @@ export class Crawlid extends Enemy {
   }
 
   update(deltaTime, player, level, particles, sound, camera) {
-    if (this.isDead) return;
+    if (this.isDead) {
+      this.tickDeath(deltaTime);
+      this.updatePhysics(deltaTime, level);
+      return;
+    }
 
     // Tick hurt timer
     if (this.hurtTimer > 0) this.hurtTimer -= deltaTime;
@@ -109,13 +132,22 @@ export class Crawlid extends Enemy {
   }
 
   draw(ctx, camera) {
-    if (this.isDead) return;
+    if (this.isDead && this.deathTimer <= 0) return;
     const cam = camera.getPos();
     const cx = this.x - cam.x;
     const cy = this.y - cam.y;
 
     ctx.save();
-    
+
+    if (this.isDead) {
+      // Squash into the ground and fade out
+      const k = Math.max(0, this.deathTimer / this.deathDuration);
+      ctx.globalAlpha = k;
+      ctx.translate(cx + this.width / 2, cy + this.height);
+      ctx.scale(1 + (1 - k) * 0.4, k);
+      ctx.translate(-(cx + this.width / 2), -(cy + this.height));
+    }
+
     // Apply hurt flash (whiten/flicker)
     if (this.hurtTimer > 0) {
       ctx.shadowBlur = 10;
@@ -179,13 +211,22 @@ export class Vengefly extends Enemy {
   }
 
   update(deltaTime, player, level, particles, sound, camera) {
-    if (this.isDead) return;
+    if (this.isDead) {
+      // Dead vengeflies drop out of the air
+      if (this.tickDeath(deltaTime)) {
+        this.vx *= Math.pow(0.05, deltaTime);
+        this.vy = Math.min(520, this.vy + 900 * deltaTime);
+        this.x += this.vx * deltaTime;
+        this.y += this.vy * deltaTime;
+      }
+      return;
+    }
 
     if (this.hurtTimer > 0) this.hurtTimer -= deltaTime;
 
     const dx = player.x - this.x;
     const dy = player.y - this.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
+    const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
 
     // Aggro detection
     if (!this.isAggro && dist < 220) {
@@ -239,13 +280,20 @@ export class Vengefly extends Enemy {
   }
 
   draw(ctx, camera) {
-    if (this.isDead) return;
+    if (this.isDead && this.deathTimer <= 0) return;
     const cam = camera.getPos();
     const fx = this.x - cam.x;
     const fy = this.y - cam.y;
 
     ctx.save();
-    
+
+    if (this.isDead) {
+      ctx.globalAlpha = Math.max(0, this.deathTimer / this.deathDuration);
+      ctx.translate(fx + this.width / 2, fy + this.height / 2);
+      ctx.rotate((1 - this.deathTimer / this.deathDuration) * 2.2);
+      ctx.translate(-(fx + this.width / 2), -(fy + this.height / 2));
+    }
+
     if (this.hurtTimer > 0) {
       ctx.shadowBlur = 10;
       ctx.shadowColor = '#ffffff';
@@ -313,10 +361,13 @@ export class FalseKnight extends Enemy {
     this.speed = 85;
     this.jumpTimer = 2.0;
     this.attackTimer = 1.0;
-    
-    this.state = 'idle'; // 'idle', 'jumping', 'attacking', 'enraged'
+
+    // 'dormant' -> 'intro' -> 'idle' / 'jumping' / 'attacking', plus 'roar' on enrage
+    this.state = 'dormant';
     this.stateTimer = 0;
-    
+    this.wakeTimer = 0;
+    this.enraged = false;
+
     // Mace details
     this.maceX = 0;
     this.maceY = 0;
@@ -324,11 +375,21 @@ export class FalseKnight extends Enemy {
     this.maceRadius = 22;
   }
 
+  beginIntro() {
+    this.state = 'dormant';
+    this.stateTimer = 0;
+    this.wakeTimer = 0;
+    this.vx = 0;
+  }
+
   update(deltaTime, player, level, particles, sound, camera) {
     if (this.isDead) {
       // Explode on death!
-      if (Math.random() < 0.2) {
-        particles.spawnHitSparks(this.x + Math.random() * this.width, this.y + Math.random() * this.height, Math.random()*Math.PI*2, 3);
+      if (this.tickDeath(deltaTime)) {
+        if (Math.random() < 0.35) {
+          particles.spawnHitSparks(this.x + Math.random() * this.width, this.y + Math.random() * this.height, Math.random()*Math.PI*2, 3);
+        }
+        if (Math.random() < 0.2) camera.shake(7, 140);
       }
       this.updatePhysics(deltaTime, level);
       return;
@@ -337,73 +398,125 @@ export class FalseKnight extends Enemy {
     if (this.hurtTimer > 0) this.hurtTimer -= deltaTime;
 
     const dx = player.x - this.x;
-    this.facing = dx < 0 ? 'left' : 'right';
+    const cinematic = this.state === 'dormant' || this.state === 'intro' || this.state === 'roar';
+    if (!cinematic) this.facing = dx < 0 ? 'left' : 'right';
 
     // State Machine
     this.stateTimer += deltaTime;
-    this.attackTimer -= deltaTime;
-    this.jumpTimer -= deltaTime;
 
-    if (this.state === 'idle') {
+    if (this.state === 'dormant') {
       this.vx = 0;
-      
-      // Decisions
-      if (this.attackTimer <= 0 && Math.abs(dx) < 180) {
-        // Slam attack!
-        this.state = 'attacking';
+      this.wakeTimer += deltaTime;
+      if (Math.abs(dx) < 420 || this.wakeTimer > 2.5) {
+        this.state = 'intro';
         this.stateTimer = 0;
-        this.maceState = 'slamming';
-      } 
-      else if (this.jumpTimer <= 0) {
-        // Leap jump
-        this.state = 'jumping';
-        this.stateTimer = 0;
-        this.vy = -500;
-        this.vx = this.facing === 'left' ? -250 : 250;
-        this.onGround = false;
+        sound.playRoar();
+        camera.shake(12, 500);
       }
     }
-    else if (this.state === 'jumping') {
-      if (this.onGround) {
+    else if (this.state === 'intro' || this.state === 'roar') {
+      this.vx = 0;
+      if (Math.random() < 0.4) {
+        particles.spawnLandDust(this.x + Math.random() * this.width, this.y + this.height, 2);
+      }
+      if (this.stateTimer >= 1.0) {
         this.state = 'idle';
-        this.vx = 0;
-        this.jumpTimer = Math.random() * 2.0 + 1.2;
-        sound.playHit(); // Heavy landing shake
-        camera.shake(8, 200);
-        // Create land dust puff
-        particles.spawnLandDust(this.x + this.width/2, this.y + this.height, 8);
+        this.stateTimer = 0;
+        this.attackTimer = 0.7;
+        this.jumpTimer = 1.4;
       }
     }
-    else if (this.state === 'attacking') {
-      this.vx = 0;
-      
-      // Perform slam at midpoint of attack state (0.4s)
-      if (this.maceState === 'slamming' && this.stateTimer >= 0.4) {
-        this.maceState = 'recovering';
-        
-        // Mace slam hits ground!
-        sound.playHit();
-        camera.shake(14, 300);
-        
-        // Spawn smash impact dust
-        const slamX = this.facing === 'left' ? this.x - 30 : this.x + this.width + 30;
-        particles.spawnLandDust(slamX, this.y + this.height, 12);
-        
-        // Generate Shockwave Entity!
-        this.spawnShockwave = {
-          x: slamX,
-          y: this.y + this.height - 20,
-          vx: this.facing === 'left' ? -200 : 200,
-          width: 32,
-          height: 20,
-          life: 2.2
-        };
-      }
-      
-      if (this.stateTimer >= 0.8) {
-        this.state = 'idle';
+    else {
+      // Half health: the knight sheds its restraint
+      if (!this.enraged && this.hp <= this.maxHp / 2) {
+        this.enraged = true;
+        this.speed = 120;
+        this.state = 'roar';
+        this.stateTimer = 0;
         this.maceState = 'holding';
-        this.attackTimer = Math.random() * 1.5 + 0.8;
+        sound.playRoar();
+        camera.shake(18, 700);
+      }
+
+      this.attackTimer -= deltaTime;
+      this.jumpTimer -= deltaTime;
+
+      if (this.state === 'idle') {
+        this.vx = 0;
+
+        // Decisions
+        if (this.attackTimer <= 0 && Math.abs(dx) < 180) {
+          // Slam attack!
+          this.state = 'attacking';
+          this.stateTimer = 0;
+          this.maceState = 'slamming';
+        }
+        else if (this.jumpTimer <= 0) {
+          // Leap jump
+          this.state = 'jumping';
+          this.stateTimer = 0;
+          this.vy = -500;
+          const leap = this.enraged ? 310 : 250;
+          this.vx = this.facing === 'left' ? -leap : leap;
+          this.onGround = false;
+        }
+      }
+      else if (this.state === 'jumping') {
+        if (this.onGround) {
+          this.state = 'idle';
+          this.vx = 0;
+          this.jumpTimer = this.enraged ? Math.random() * 1.2 + 0.8 : Math.random() * 2.0 + 1.2;
+          sound.playHit(); // Heavy landing shake
+          camera.shake(8, 200);
+          // Create land dust puff
+          particles.spawnLandDust(this.x + this.width/2, this.y + this.height, 8);
+        }
+      }
+      else if (this.state === 'attacking') {
+        this.vx = 0;
+
+        // Perform slam at midpoint of attack state (0.4s)
+        if (this.maceState === 'slamming' && this.stateTimer >= 0.4) {
+          this.maceState = 'recovering';
+
+          // Mace slam hits ground!
+          sound.playHit();
+          camera.shake(14, 300);
+
+          // Spawn smash impact dust
+          const slamX = this.facing === 'left' ? this.x - 30 : this.x + this.width + 30;
+          particles.spawnLandDust(slamX, this.y + this.height, 12);
+
+          // Generate Shockwave Entity (both ways once enraged)
+          const dir = this.facing === 'left' ? -1 : 1;
+          const waves = [{
+            x: slamX,
+            y: this.y + this.height - 20,
+            vx: dir * 200,
+            width: 32,
+            height: 20,
+            life: 2.2
+          }];
+
+          if (this.enraged) {
+            waves.push({
+              x: this.x + this.width / 2 - 16,
+              y: this.y + this.height - 20,
+              vx: -dir * 200,
+              width: 32,
+              height: 20,
+              life: 2.2
+            });
+          }
+
+          this.spawnShockwave = waves;
+        }
+
+        if (this.stateTimer >= 0.8) {
+          this.state = 'idle';
+          this.maceState = 'holding';
+          this.attackTimer = this.enraged ? Math.random() * 0.9 + 0.5 : Math.random() * 1.5 + 0.8;
+        }
       }
     }
 
@@ -412,10 +525,16 @@ export class FalseKnight extends Enemy {
   }
 
   draw(ctx, camera, game) {
+    if (this.isDead && this.deathTimer <= 0) return;
     const cam = camera.getPos();
     const bx = this.x - cam.x;
     const by = this.y - cam.y;
     const t = this.stateTimer;
+
+    // Death: flicker and fade while the armour breaks apart
+    const deathAlpha = this.isDead
+      ? Math.max(0, this.deathTimer / this.deathDuration) * (Math.random() < 0.3 ? 0.35 : 1)
+      : 1;
 
     let bossImg = null;
     if (game && game.processedAssets) {
@@ -430,9 +549,10 @@ export class FalseKnight extends Enemy {
 
     if (this.type === 'boss' && bossImg) {
       ctx.save();
-      if (this.hurtTimer > 0) {
-        ctx.shadowBlur = 15;
-        ctx.shadowColor = '#e74c3c';
+      ctx.globalAlpha = deathAlpha;
+      if (this.hurtTimer > 0 || this.enraged) {
+        ctx.shadowBlur = this.enraged ? 22 : 15;
+        ctx.shadowColor = this.enraged ? '#f39c12' : '#e74c3c';
       }
       // Mirror if facing right
       if (this.facing === 'right') {
@@ -446,6 +566,7 @@ export class FalseKnight extends Enemy {
     }
 
     ctx.save();
+    ctx.globalAlpha = deathAlpha;
 
     if (this.hurtTimer > 0) {
       ctx.shadowBlur = 15;

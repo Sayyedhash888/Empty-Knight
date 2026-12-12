@@ -6,43 +6,58 @@ import { Player } from './Player.js';
 import { ParticleSystem } from './Particles.js';
 import { UI } from './UI.js';
 import { Crawlid, Vengefly, FalseKnight } from './Enemies.js';
+import { SaveData } from './Save.js';
+
+const VIEW_W = 960;
+const VIEW_H = 540;
+const MAX_FRAME_TIME = 1 / 30;
+const TRANSITION_TIME = 0.28;
 
 export class Game {
   constructor() {
     this.canvas = document.getElementById('gameCanvas');
     this.ctx = this.canvas.getContext('2d');
-    
+
     // Core engine subsystems
     this.input = new Input();
     this.sound = new SoundManager();
-    this.camera = new Camera(this.canvas.width, this.canvas.height);
+    this.camera = new Camera(VIEW_W, VIEW_H);
     this.level = new Level();
     this.particles = new ParticleSystem();
     this.ui = new UI(this);
 
     // Gameplay states
-    this.state = 'MENU'; // 'MENU', 'PLAYING', 'PAUSED', 'DIALOGUE', 'GAMEOVER'
-    this.player = null;
-    
+    this.state = 'MENU'; // 'MENU', 'PLAYING', 'PAUSED', 'DIALOGUE', 'TRANSITION', 'GAMEOVER'
+
+    // Seated figure used as the menu backdrop
+    const bench = this.level.rooms[0].benches[0];
+    this.player = new Player(bench.x + bench.width / 2 - 12, bench.y + 12 - 42);
+    this.player.isSitting = true;
+
     // Entities
     this.enemies = [];
     this.shockwaves = [];
-    this.spells = [];    // Active spell projectiles
+    this.spells = [];
     this.activeBoss = null;
-    
-    // Monarch wings physical pickup item (spawns when boss is defeated)
+
+    // Progression
+    this.bossDefeated = false;
     this.monarchWingsPickup = null;
 
-    // Dialogue state
-    this.activeDialogueText = "";
+    // Presentation state
+    this.transition = null;
+    this.areaTitle = null;
+    this.prompt = null;
     this.closeDialogueCooldown = 0;
+    this.dialogueOpenCooldown = 0;
 
     // Timers
     this.lastTime = 0;
     this.gameOverDelay = 0;
     this.hitFreezeTimer = 0;
+    this.loopStarted = false;
 
-    // Image Asset Cache
+    // Image assets
     this.assets = {
       knight: new Image(),
       dirtmouthBg: new Image(),
@@ -51,151 +66,300 @@ export class Game {
       falseKnightLeap: new Image(),
       falseKnightAttack: new Image()
     };
-    
     this.processedAssets = {};
-
-    const preprocess = (key, img) => {
-      img.onload = () => {
-        this.processedAssets[key] = this.makeBlackTransparent(img);
-      };
-    };
+    this.backgrounds = {};
 
     this.assets.knight.src = '/assets/knight.png';
-    this.assets.dirtmouthBg.src = '/assets/dirtmouth_bg.png';
-    this.assets.cavernBg.src = '/assets/cavern_bg.png';
     this.assets.falseKnight.src = '/assets/false_knight.png';
     this.assets.falseKnightLeap.src = '/assets/false_knight_leap.png';
     this.assets.falseKnightAttack.src = '/assets/false_knight_attack.png';
+    this.assets.dirtmouthBg.src = '/assets/dirtmouth_bg.png';
+    this.assets.cavernBg.src = '/assets/cavern_bg.png';
 
-    preprocess('knight', this.assets.knight);
-    preprocess('dirtmouthBg', this.assets.dirtmouthBg);
-    preprocess('cavernBg', this.assets.cavernBg);
-    preprocess('falseKnight', this.assets.falseKnight);
-    preprocess('falseKnightLeap', this.assets.falseKnightLeap);
-    preprocess('falseKnightAttack', this.assets.falseKnightAttack);
+    this.preprocessSprite('knight', this.assets.knight);
+    this.preprocessSprite('falseKnight', this.assets.falseKnight);
+    this.preprocessSprite('falseKnightLeap', this.assets.falseKnightLeap);
+    this.preprocessSprite('falseKnightAttack', this.assets.falseKnightAttack);
+    this.preprocessBackground('dirtmouth', this.assets.dirtmouthBg);
+    this.preprocessBackground('cavern', this.assets.cavernBg);
 
     // Setup viewport
     this.resizeCanvas();
     window.addEventListener('resize', () => this.resizeCanvas());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state === 'PLAYING') this.pauseGame();
+    });
 
     // Offscreen lighting mask canvas
     this.lightCanvas = document.createElement('canvas');
-    this.lightCanvas.width = 960;
-    this.lightCanvas.height = 540;
+    this.lightCanvas.width = VIEW_W;
+    this.lightCanvas.height = VIEW_H;
     this.lightCtx = this.lightCanvas.getContext('2d');
+
+    this.ui.refreshMenu();
+    this.startLoop();
   }
 
+  /* --- Assets --- */
+
+  // Sprites ship on a solid black plate; only the region connected to the border is keyed out
+  // so the inked outlines inside the artwork survive.
+  preprocessSprite(key, img) {
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = image.data;
+        const w = canvas.width;
+        const h = canvas.height;
+        const isPlate = (i) => data[i] < 40 && data[i + 1] < 40 && data[i + 2] < 40;
+
+        const visited = new Uint8Array(w * h);
+        const stack = [];
+        const push = (x, y) => {
+          if (x < 0 || y < 0 || x >= w || y >= h) return;
+          const idx = y * w + x;
+          if (!visited[idx]) stack.push(idx);
+        };
+
+        for (let x = 0; x < w; x++) {
+          push(x, 0);
+          push(x, h - 1);
+        }
+        for (let y = 0; y < h; y++) {
+          push(0, y);
+          push(w - 1, y);
+        }
+
+        while (stack.length) {
+          const idx = stack.pop();
+          if (visited[idx]) continue;
+          visited[idx] = 1;
+          const i = idx * 4;
+          if (!isPlate(i)) continue;
+          data[i + 3] = 0;
+          const x = idx % w;
+          const y = (idx - x) / w;
+          push(x + 1, y);
+          push(x - 1, y);
+          push(x, y + 1);
+          push(x, y - 1);
+        }
+
+        ctx.putImageData(image, 0, 0);
+        this.processedAssets[key] = canvas;
+      } catch (e) {
+        console.warn('Sprite preprocessing failed for ' + key + ':', e);
+        this.processedAssets[key] = img;
+      }
+    };
+  }
+
+  // Backgrounds are framed paintings; crop the black border so they can tile without seams.
+  preprocessBackground(key, img) {
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = image.data;
+        const w = canvas.width;
+        const h = canvas.height;
+        const colHits = new Uint32Array(w);
+        const rowHits = new Uint32Array(h);
+
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            if (Math.max(data[i], data[i + 1], data[i + 2]) > 26) {
+              colHits[x]++;
+              rowHits[y]++;
+            }
+          }
+        }
+
+        const firstIndex = (hits, limit) => {
+          for (let i = 0; i < hits.length; i++) if (hits[i] > limit) return i;
+          return 0;
+        };
+        const lastIndex = (hits, limit) => {
+          for (let i = hits.length - 1; i >= 0; i--) if (hits[i] > limit) return i;
+          return hits.length - 1;
+        };
+
+        const x0 = firstIndex(colHits, h * 0.03);
+        const x1 = lastIndex(colHits, h * 0.03);
+        const y0 = firstIndex(rowHits, w * 0.03);
+        const y1 = lastIndex(rowHits, w * 0.03);
+
+        if (x1 - x0 < w * 0.4 || y1 - y0 < h * 0.4) {
+          this.backgrounds[key] = img;
+          return;
+        }
+
+        const cropped = document.createElement('canvas');
+        cropped.width = x1 - x0 + 1;
+        cropped.height = y1 - y0 + 1;
+        cropped.getContext('2d').drawImage(canvas, -x0, -y0);
+        this.backgrounds[key] = cropped;
+      } catch (e) {
+        console.warn('Background preprocessing failed for ' + key + ':', e);
+        this.backgrounds[key] = img;
+      }
+    };
+  }
+
+  /* --- Viewport --- */
+
   resizeCanvas() {
-    // 16:9 HD virtual aspect ratio base (e.g. 960x540)
-    // Scale canvas to window size but keep layout sharp
-    const scale = Math.min(window.innerWidth / 960, window.innerHeight / 540);
-    this.canvas.width = Math.round(960 * scale);
-    this.canvas.height = Math.round(540 * scale);
-    
-    // Normalize rendering scaling factor
+    const scale = Math.min(window.innerWidth / VIEW_W, window.innerHeight / VIEW_H);
+    this.canvas.width = Math.max(1, Math.round(VIEW_W * scale));
+    this.canvas.height = Math.max(1, Math.round(VIEW_H * scale));
+
+    // Keep the 16:9 frame centred instead of stretching it to the window
+    this.canvas.style.width = this.canvas.width + 'px';
+    this.canvas.style.height = this.canvas.height + 'px';
+
     this.ctx.imageSmoothingEnabled = false;
-    this.camera.resize(960, 540);
-    
-    // Set level camera boundaries
+    this.camera.resize(VIEW_W, VIEW_H);
     this.updateCameraBounds();
   }
 
   updateCameraBounds() {
-    if (this.level) {
-      const room = this.level.currentRoom;
-      const w = room.grid[0].length * this.level.tileSize;
-      const h = room.grid.length * this.level.tileSize;
-      this.camera.setBounds(0, 0, w, h);
-    }
+    if (!this.level) return;
+    const room = this.level.currentRoom;
+    const w = room.grid[0].length * this.level.tileSize;
+    const h = room.grid.length * this.level.tileSize;
+    this.camera.setBounds(0, 0, w, h);
   }
 
-  startNewGame() {
-    // Spawn player in Dirtmouth (Room 0)
-    this.player = new Player(200, 380);
-    this.state = 'PLAYING';
-    this.ui.showScreen('playing');
+  /* --- Lifecycle --- */
 
-    // Load Room 0
-    this.loadRoom(0, 200, 380);
-
+  startLoop() {
+    if (this.loopStarted) return;
+    this.loopStarted = true;
     this.lastTime = performance.now();
     requestAnimationFrame((t) => this.gameLoop(t));
   }
 
+  startNewGame() {
+    SaveData.clear();
+    this.bossDefeated = false;
+
+    this.player = new Player(200, 600);
+    this.state = 'PLAYING';
+    this.ui.showScreen('playing');
+    this.loadRoom(0, 200, 600);
+    this.save();
+  }
+
+  continueGame() {
+    const save = SaveData.load();
+    if (!save) {
+      this.startNewGame();
+      return;
+    }
+
+    this.bossDefeated = !!save.bossDefeated;
+    this.player = new Player(save.respawnX, save.respawnY);
+    this.player.respawnRoom = save.respawnRoom;
+    this.player.respawnX = save.respawnX;
+    this.player.respawnY = save.respawnY;
+    this.player.doubleJumpUnlocked = !!save.doubleJumpUnlocked;
+    this.player.geo = save.geo || 0;
+    this.player.isSitting = true;
+
+    this.state = 'PLAYING';
+    this.ui.showScreen('playing');
+    this.loadRoom(save.respawnRoom, save.respawnX, save.respawnY);
+    this.player.isSitting = true;
+  }
+
+  save() {
+    if (!this.player) return;
+    SaveData.store({
+      respawnRoom: this.player.respawnRoom,
+      respawnX: this.player.respawnX,
+      respawnY: this.player.respawnY,
+      geo: this.player.geo,
+      doubleJumpUnlocked: this.player.doubleJumpUnlocked,
+      bossDefeated: this.bossDefeated
+    });
+  }
+
   resumeGame() {
+    if (this.state !== 'PAUSED') return;
     this.state = 'PLAYING';
     this.ui.showScreen('playing');
   }
 
   pauseGame() {
+    if (this.state !== 'PLAYING' && this.state !== 'DIALOGUE') return;
     this.state = 'PAUSED';
     this.ui.showScreen('pauseMenu');
   }
 
+  quitToMenu() {
+    this.state = 'MENU';
+    this.transition = null;
+    this.areaTitle = null;
+    this.prompt = null;
+    this.enemies = [];
+    this.shockwaves = [];
+    this.spells = [];
+    this.activeBoss = null;
+    this.monarchWingsPickup = null;
+    this.particles.clear();
+    this.ui.hideDialogue();
+    this.ui.refreshMenu();
+    this.ui.showScreen('mainMenu');
+
+    const bench = this.level.rooms[0].benches[0];
+    this.level.loadRoom(0);
+    this.updateCameraBounds();
+    this.player = new Player(bench.x + bench.width / 2 - 12, bench.y + 12 - 42);
+    this.player.isSitting = true;
+    this.camera.follow(this.player.x + this.player.width / 2, this.player.y + this.player.height / 2, true);
+  }
+
   respawnPlayer() {
-    // Reload player's saved spawn room and state
-    this.player.respawnFull(this.level);
+    this.player.respawnFull();
     this.loadRoom(this.player.respawnRoom, this.player.respawnX, this.player.respawnY);
     this.state = 'PLAYING';
     this.ui.showScreen('playing');
   }
 
-  makeBlackTransparent(image) {
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(image, 0, 0);
-      
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const data = imgData.data;
-
-      // Sample solid background color from top-left corner (0, 0)
-      const bgR = data[0];
-      const bgG = data[1];
-      const bgB = data[2];
-
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i+1];
-        const b = data[i+2];
-
-        // Color difference distance
-        const dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-        const isBlack = (r < 18 && g < 18 && b < 18);
-
-        // If pixel matches the background color within a threshold or is dark black, make transparent
-        if (dist < 42 || isBlack) {
-          data[i+3] = 0;
-        }
-      }
-      ctx.putImageData(imgData, 0, 0);
-      return canvas;
-    } catch (e) {
-      console.warn("Failed to preprocess image transparency:", e);
-      return image;
-    }
-  }
+  /* --- Room handling --- */
 
   loadRoom(roomIndex, playerSpawnX, playerSpawnY) {
     this.level.loadRoom(roomIndex);
     this.updateCameraBounds();
 
-    // Place player
     this.player.x = playerSpawnX;
     this.player.y = playerSpawnY;
     this.player.vx = 0;
     this.player.vy = 0;
-    this.camera.follow(this.player.x, this.player.y, true); // Snap camera
+    this.player.lastSafeX = playerSpawnX;
+    this.player.lastSafeY = playerSpawnY;
+    this.player.onRest = () => this.save();
+    this.camera.follow(this.player.x + this.player.width / 2, this.player.y + this.player.height / 2, true);
 
     // Reset entities
     this.enemies = [];
     this.shockwaves = [];
-    this.monarchWingsPickup = null;
+    this.spells = [];
     this.activeBoss = null;
+    this.prompt = null;
 
-    // Spawn Room Enemies from level config
     const room = this.level.currentRoom;
     room.enemies.forEach(eConfig => {
       let e = null;
@@ -203,26 +367,50 @@ export class Game {
         e = new Crawlid(eConfig.x, eConfig.y);
       } else if (eConfig.type === 'vengefly') {
         e = new Vengefly(eConfig.x, eConfig.y);
-      } else if (eConfig.type === 'boss') {
-        // If boss is already dead in this game session, don't spawn it
-        if (!this.player.doubleJumpUnlocked) {
-          e = new FalseKnight(eConfig.x, eConfig.y);
-          this.activeBoss = e;
-        }
+      } else if (eConfig.type === 'boss' && !this.bossDefeated) {
+        e = new FalseKnight(eConfig.x, eConfig.y);
+        e.beginIntro();
+        this.activeBoss = e;
       }
       if (e) this.enemies.push(e);
     });
 
-    // Clear old transient particles
-    this.particles.particles = [];
-    this.particles.slashes = [];
+    // The wings stay in the arena until they are claimed
+    this.monarchWingsPickup = roomIndex === 2 && this.bossDefeated && !this.player.doubleJumpUnlocked
+      ? this.createWingsPickup()
+      : null;
+
+    this.particles.clearTransient();
+    this.showAreaTitle(room.name, room.subtitle);
   }
 
+  createWingsPickup() {
+    // Rests above the arena's central platform, so the climb is part of the reward
+    return { x: 584, y: 330, width: 32, height: 32 };
+  }
+
+  showAreaTitle(title, subtitle) {
+    this.areaTitle = { title, subtitle, t: 0, duration: 3.4 };
+  }
+
+  requestRoomChange(gate) {
+    if (this.transition) return;
+    this.transition = {
+      t: 0,
+      swapped: false,
+      action: () => this.loadRoom(gate.targetRoom, gate.spawnX, gate.spawnY)
+    };
+    this.state = 'TRANSITION';
+    this.sound.playDoor();
+  }
+
+  /* --- Main loop --- */
+
   gameLoop(time) {
-    // Cap delta time to prevent physics clipping (e.g. background tab freeze)
     let deltaTime = (time - this.lastTime) / 1000;
-    if (deltaTime > 0.1) deltaTime = 0.1;
     this.lastTime = time;
+    if (!(deltaTime > 0)) deltaTime = 0;
+    if (deltaTime > MAX_FRAME_TIME) deltaTime = MAX_FRAME_TIME;
 
     this.update(deltaTime);
     this.draw();
@@ -231,23 +419,51 @@ export class Game {
   }
 
   update(deltaTime) {
-    // Global Pause key check
     if (this.input.wasPressed('pause')) {
-      if (this.state === 'PLAYING') {
+      if (this.state === 'PLAYING' || this.state === 'DIALOGUE') {
         this.pauseGame();
       } else if (this.state === 'PAUSED') {
         this.resumeGame();
       }
     }
 
-    // Process hit freeze frame pause
+    if (this.areaTitle) {
+      this.areaTitle.t += deltaTime;
+      if (this.areaTitle.t >= this.areaTitle.duration) this.areaTitle = null;
+    }
+
+    if (this.state === 'MENU') {
+      this.player.animTime += deltaTime;
+      this.level.update(deltaTime);
+      this.camera.update(deltaTime);
+      this.particles.updateAmbientSpores(deltaTime, this.camera, this.level.currentRoomIndex);
+      this.particles.update(deltaTime, this.player, this.level);
+      this.input.update();
+      return;
+    }
+
+    if (this.state === 'TRANSITION') {
+      const tr = this.transition;
+      tr.t += deltaTime;
+      if (!tr.swapped && tr.t >= TRANSITION_TIME) {
+        tr.swapped = true;
+        tr.action();
+      }
+      if (tr.t >= TRANSITION_TIME * 2) {
+        this.transition = null;
+        this.state = 'PLAYING';
+      }
+      this.input.update();
+      return;
+    }
+
+    // Hit freeze: a few frames of impact pause
     if (this.hitFreezeTimer > 0) {
       this.hitFreezeTimer -= deltaTime;
       this.input.update();
       return;
     }
 
-    // Read Player's hit freeze request (e.g. from Geo Rocks hits)
     if (this.player && this.player.wantsHitFreeze) {
       this.hitFreezeTimer = this.player.wantsHitFreeze;
       this.player.wantsHitFreeze = 0;
@@ -255,127 +471,91 @@ export class Game {
       return;
     }
 
-    // Handlers based on state
     if (this.state === 'PLAYING') {
       this.updatePlaying(deltaTime);
-    } 
-    else if (this.state === 'DIALOGUE') {
+    } else if (this.state === 'DIALOGUE') {
       this.updateDialogue(deltaTime);
+    } else if (this.state === 'GAMEOVER') {
+      this.gameOverDelay += deltaTime;
     }
-    
-    // Always tick input at the end of frame to update key transitions
+
     this.input.update();
   }
 
   updatePlaying(deltaTime) {
-    // 1. Update Player
-    this.player.update(deltaTime, this.input, this.level, this.particles, this.sound, this.camera);
+    const player = this.player;
 
-    // 2. Camera follows player
-    this.camera.follow(this.player.x + this.player.width/2, this.player.y + this.player.height/2);
+    // 1. Player
+    player.update(deltaTime, this.input, this.level, this.particles, this.sound, this.camera);
+
+    // 2. Camera
+    this.camera.follow(player.x + player.width / 2, player.y + player.height / 2, false, player.facing);
     this.camera.update(deltaTime);
 
-    // Update level animations
     this.level.update(deltaTime);
 
-    // 3. Update Particle System and Spores
-    this.particles.update(deltaTime, this.player, this.level);
+    // 3. Particles
+    this.particles.update(deltaTime, player, this.level, this.sound);
     this.particles.updateAmbientSpores(deltaTime, this.camera, this.level.currentRoomIndex);
 
-    // 4. Update Enemies
+    // 4. Enemies
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const enemy = this.enemies[i];
-      enemy.update(deltaTime, this.player, this.level, this.particles, this.sound, this.camera);
-      
-      // If boss spawned a shockwave, capture it
-      if (enemy.type === 'boss' && enemy.spawnShockwave) {
-        this.shockwaves.push(enemy.spawnShockwave);
+      enemy.update(deltaTime, player, this.level, this.particles, this.sound, this.camera);
+
+      if (enemy.spawnShockwave) {
+        const waves = Array.isArray(enemy.spawnShockwave) ? enemy.spawnShockwave : [enemy.spawnShockwave];
+        waves.forEach(w => this.shockwaves.push(w));
         enemy.spawnShockwave = null;
       }
 
-      if (enemy.isDead && enemy.hp <= 0) {
-        // Boss Defeat event!
-        if (enemy.type === 'boss') {
-          this.handleBossDefeat(enemy);
-        }
+      if (enemy.isDead && enemy.hp <= 0 && !enemy.deathHandled) {
+        enemy.deathHandled = true;
+        if (enemy.type === 'boss') this.handleBossDefeat(enemy);
+      }
+
+      if (enemy.isDead && enemy.deathTimer <= 0) {
         this.enemies.splice(i, 1);
       }
     }
 
-    // 5b. Spawn queued player spell projectile
-    if (this.player.wantsCastSpell) {
-      const s = this.player.wantsCastSpell;
-      this.player.wantsCastSpell = null;
-      if (s.type === 'vengefulSpirit') {
-        const speed = 550;
-        this.spells.push({
-          type: 'vengefulSpirit',
-          x: s.x - 10, y: s.y - 10, width: 20, height: 20,
-          vx: s.facing === 'right' ? speed : -speed, vy: 0,
-          life: 2.2, damage: s.damage
-        });
-      } else if (s.type === 'desolateDive') {
-        // Desolate Dive: wide downward slam explosion — AoE at player feet on land
-        this.spells.push({
-          type: 'desolateDive',
-          x: s.x - 60, y: s.y - 10, width: 120, height: 30,
-          vx: 0, vy: 320,
-          life: 0.7, damage: s.damage
-        });
-      } else if (s.type === 'howlingWraiths') {
-        // Howling Wraiths: upward cone burst
-        this.spells.push({
-          type: 'howlingWraiths',
-          x: s.x - 40, y: s.y - 80, width: 80, height: 80,
-          vx: 0, vy: -200,
-          life: 0.6, damage: s.damage
-        });
-      }
+    // 5. Player spell projectiles
+    if (player.wantsCastSpell) {
+      this.spells.push(this.createSpell(player.wantsCastSpell));
+      player.wantsCastSpell = null;
     }
 
-    // 5. Update Shockwaves
-    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
-      const sw = this.shockwaves[i];
-      sw.life -= deltaTime;
-
-    // 5c. Update Spell Projectiles
     for (let i = this.spells.length - 1; i >= 0; i--) {
       const sp = this.spells[i];
       sp.life -= deltaTime;
       sp.x += sp.vx * deltaTime;
       sp.y += sp.vy * deltaTime;
 
-      // Check wall collision (remove on solid tile hit)
       if (this.level.isPositionSolid(sp.x + sp.width / 2, sp.y + sp.height / 2)) {
         this.particles.spawnHitSparks(sp.x + sp.width / 2, sp.y + sp.height / 2, 0, 8);
         this.spells.splice(i, 1);
         continue;
       }
 
-      // Check enemy hit
       let hitEnemy = false;
-      this.enemies.forEach(enemy => {
-        if (!enemy.isDead && this.isRectOverlapping(sp, enemy)) {
-          const angle = sp.vx > 0 ? 0 : Math.PI;
-          enemy.takeDamage(sp.damage, angle, this.particles, this.sound, this.camera);
-          this.hitFreezeTimer = 0.06;
-          hitEnemy = true;
-        }
-      });
-
-      // Check boss hit
-      if (this.activeBoss && !this.activeBoss.isDead && this.isRectOverlapping(sp, this.activeBoss)) {
-        this.activeBoss.takeDamage(sp.damage, sp.vx > 0 ? 0 : Math.PI, this.particles, this.sound, this.camera);
-        this.hitFreezeTimer = 0.08;
+      for (const enemy of this.enemies) {
+        if (enemy.isDead || !this.isRectOverlapping(sp, enemy)) continue;
+        enemy.takeDamage(sp.damage, sp.vx > 0 ? 0 : Math.PI, this.particles, this.sound, this.camera);
+        this.hitFreezeTimer = 0.06;
         hitEnemy = true;
+        break;
       }
 
-      if (sp.life <= 0 || hitEnemy) {
+      if (hitEnemy || sp.life <= 0) {
         this.spells.splice(i, 1);
-        continue;
       }
     }
-      
+
+    // 6. Boss shockwaves
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life -= deltaTime;
+
       if (sw.life <= 0) {
         this.shockwaves.splice(i, 1);
         continue;
@@ -383,138 +563,169 @@ export class Game {
 
       sw.x += sw.vx * deltaTime;
 
-      // Spawn dust along shockwave floor
       if (Math.random() < 0.25) {
-        this.particles.spawnDust(sw.x + sw.width/2, sw.y + sw.height, 5, 10, 1);
+        this.particles.spawnDust(sw.x + sw.width / 2, sw.y + sw.height, 5, 10, 1);
       }
 
-      // Check player overlap damage
-      if (this.player.invincibilityTimer <= 0 && this.isRectOverlapping(this.player, sw)) {
-        this.player.takeDamage(1, this.sound, this.particles, this.camera);
+      if (player.invincibilityTimer <= 0 && this.isRectOverlapping(player, sw)) {
+        player.takeDamage(1, this.sound, this.particles, this.camera, sw.x + sw.width / 2);
       }
     }
 
-    // 6. Check Player Attack vs Enemies Collisions
-    if (this.player.wantsAttackCollide) {
-      const attack = this.player.wantsAttackCollide;
+    // 7. Nail hits
+    if (player.wantsAttackCollide) {
+      const attack = player.wantsAttackCollide;
       let hitRegistered = false;
 
-      this.enemies.forEach(enemy => {
-        if (!enemy.isDead && this.isRectOverlapping(attack.area, enemy)) {
-          // Attacking direction angle
-          let angle = this.player.facing === 'left' ? Math.PI : 0;
-          if (attack.dir === 'up') angle = -Math.PI / 2;
-          else if (attack.dir === 'down') angle = Math.PI / 2;
+      for (const enemy of this.enemies) {
+        if (enemy.isDead || !this.isRectOverlapping(attack.area, enemy)) continue;
 
-          enemy.takeDamage(attack.damage, angle, this.particles, this.sound, this.camera);
-          hitRegistered = true;
+        let angle = player.facing === 'left' ? Math.PI : 0;
+        if (attack.dir === 'up') angle = -Math.PI / 2;
+        else if (attack.dir === 'down') angle = Math.PI / 2;
 
-          // Trigger hit freeze pause
-          this.hitFreezeTimer = enemy.type === 'boss' ? 0.08 : 0.06;
+        enemy.takeDamage(attack.damage, angle, this.particles, this.sound, this.camera);
+        hitRegistered = true;
 
-          // Gain Soul on hit!
-          this.player.addSoul(11);
-          this.particles.spawnSoulAbsorb(enemy.x + enemy.width/2, enemy.y + enemy.height/2, this.player);
-        }
-      });
+        this.hitFreezeTimer = enemy.type === 'boss' ? 0.08 : 0.06;
+        player.addSoul(11);
+        this.particles.spawnSoulAbsorb(enemy.x + enemy.width / 2, enemy.y + enemy.height / 2, player);
+      }
 
-      // Recoil kickback on Player on successful hits
       if (hitRegistered) {
         if (attack.dir === 'down') {
-          // Bounce player upward (pogo jump) and reset dash/double jump!
-          this.player.vy = this.player.recoilSpeedY;
-          this.player.canDoubleJump = true;
-          this.player.hasDash = true;
-          this.player.recoilTimer = 0; // Clear normal recoil lock
+          // Pogo: bounce, and refund air mobility
+          player.vy = player.recoilSpeedY;
+          player.canDoubleJump = true;
+          player.hasDash = true;
+          player.recoilTimer = 0;
         } else {
-          // Apply horizontal recoil lock
-          this.player.recoilTimer = this.player.recoilTime;
+          player.recoilTimer = player.recoilTime;
         }
       }
-      this.player.wantsAttackCollide = null;
+      player.wantsAttackCollide = null;
     }
 
-    // 7. Check Enemy Contact Damage on Player
-    if (this.player.invincibilityTimer <= 0 && !this.player.isDead) {
-      this.enemies.forEach(enemy => {
-        if (!enemy.isDead && this.isRectOverlapping(this.player, enemy)) {
-          this.player.takeDamage(enemy.damage, this.sound, this.particles, this.camera);
+    // 8. Contact damage
+    if (player.invincibilityTimer <= 0 && !player.isDead) {
+      for (const enemy of this.enemies) {
+        if (enemy.isDead || enemy.isHarmless()) continue;
+        if (this.isRectOverlapping(player, enemy)) {
+          player.takeDamage(enemy.damage, this.sound, this.particles, this.camera, enemy.x + enemy.width / 2);
+          break;
         }
-      });
+      }
     }
 
-    // 8. Room Transition Gates Trigger
+    // 9. Gates
     const room = this.level.currentRoom;
-    room.gates.forEach(gate => {
-      // If Boss active in Room 2, lock arena gates!
-      if (this.level.currentRoomIndex === 2 && this.activeBoss && !this.activeBoss.isDead) {
-        return; // Gate locked!
-      }
+    const arenaLocked = !!this.activeBoss && !this.activeBoss.isDead;
 
-      if (this.isRectOverlapping(this.player, gate)) {
-        this.loadRoom(gate.targetRoom, gate.spawnX, gate.spawnY);
+    for (const gate of room.gates) {
+      if (gate.lockable && arenaLocked) continue;
+      if (this.isRectOverlapping(player, gate)) {
+        this.requestRoomChange(gate);
+        return;
       }
-    });
+    }
 
-    // 9. Tablets Lore Reading Trigger
-    room.tablets.forEach(tab => {
-      if (this.isRectOverlapping(this.player, { x: tab.x, y: tab.y, width: 30, height: 45 })) {
-        // Prompt player (interact keys)
-        if (this.input.wasPressed('interact')) {
-          this.triggerDialogue(tab.text);
-        }
+    // 10. Lore tablets
+    this.prompt = null;
+    if (this.dialogueOpenCooldown > 0) this.dialogueOpenCooldown -= deltaTime;
+
+    for (const tab of room.tablets) {
+      if (!this.isRectOverlapping(player, { x: tab.x, y: tab.y, width: 30, height: 45 })) continue;
+      this.prompt = { text: 'E  READ', x: tab.x + 15, y: tab.y - 16 };
+      if (this.input.wasPressed('interact') && this.dialogueOpenCooldown <= 0) {
+        this.triggerDialogue(tab.text);
+        return;
       }
-    });
+    }
 
-    // 10. Monarch Wings Upgrade Pickup Collision
-    if (this.monarchWingsPickup && this.isRectOverlapping(this.player, this.monarchWingsPickup)) {
-      this.player.doubleJumpUnlocked = true;
+    if (!this.prompt && player.onGround && Math.abs(player.vx) < 10) {
+      for (const bench of room.benches) {
+        if (!this.isRectOverlapping(player, { x: bench.x - 10, y: bench.y - 20, width: bench.width + 20, height: 50 })) continue;
+        this.prompt = { text: 'S  REST', x: bench.x + bench.width / 2, y: bench.y - 26 };
+      }
+    }
+
+    // 11. Monarch Wings pickup
+    if (this.monarchWingsPickup && this.isRectOverlapping(player, this.monarchWingsPickup)) {
+      player.doubleJumpUnlocked = true;
       this.monarchWingsPickup = null;
       this.sound.playHeal();
-      this.triggerDialogue("MONARCH WINGS CLAIMED! Pressed JUMP [Space/C] in mid-air to trigger a Double Jump.");
+      this.save();
+      this.triggerDialogue('MONARCH WINGS CLAIMED. Press JUMP in mid-air to double jump.');
+      return;
     }
 
-    // 11. Game Over Death Failsafe
-    if (this.player.isDead) {
+    // 12. Death
+    if (player.isDead) {
       this.gameOverDelay += deltaTime;
       if (this.gameOverDelay >= 1.5) {
+        this.gameOverDelay = 0;
         this.state = 'GAMEOVER';
         this.ui.showScreen('gameOverScreen');
-        this.gameOverDelay = 0;
       }
     }
   }
 
+  createSpell(cast) {
+    if (cast.type === 'desolateDive') {
+      return {
+        type: 'desolateDive',
+        x: cast.x - 60, y: cast.y - 10, width: 120, height: 30,
+        vx: 0, vy: 320,
+        life: 0.7, damage: cast.damage
+      };
+    }
+    if (cast.type === 'howlingWraiths') {
+      return {
+        type: 'howlingWraiths',
+        x: cast.x - 40, y: cast.y - 80, width: 80, height: 80,
+        vx: 0, vy: -200,
+        life: 0.6, damage: cast.damage
+      };
+    }
+    const speed = 550;
+    return {
+      type: 'vengefulSpirit',
+      x: cast.x - 10, y: cast.y - 10, width: 20, height: 20,
+      vx: cast.facing === 'right' ? speed : -speed, vy: 0,
+      life: 2.2, damage: cast.damage
+    };
+  }
+
   updateDialogue(deltaTime) {
-    this.closeDialogueCooldown -= deltaTime;
-    // Close dialogue box
-    if (this.input.wasPressed('interact') && this.closeDialogueCooldown <= 0) {
+    if (this.closeDialogueCooldown > 0) {
+      this.closeDialogueCooldown -= deltaTime;
+      return;
+    }
+    if (this.input.wasPressed('interact') || this.input.wasPressed('jump')) {
       this.state = 'PLAYING';
+      this.dialogueOpenCooldown = 0.25;
       this.ui.hideDialogue();
     }
   }
 
   triggerDialogue(text) {
     this.state = 'DIALOGUE';
-    this.activeDialogueText = text;
+    this.closeDialogueCooldown = 0.35;
     this.ui.showDialogue(text);
-    this.closeDialogueCooldown = 0.5; // Prevent immediate double tap close
   }
 
   handleBossDefeat(boss) {
     this.activeBoss = null;
+    this.bossDefeated = true;
     this.sound.playHeal();
-    
-    // Spawn Monarch Wings Double Jump item in the center of arena
-    this.monarchWingsPickup = {
-      x: 600,
-      y: 400,
-      width: 32,
-      height: 32
-    };
 
-    // Screenshake explosion
+    if (!this.player.doubleJumpUnlocked) {
+      this.monarchWingsPickup = this.createWingsPickup();
+    }
+
     this.camera.shake(20, 800);
+    this.showAreaTitle('FALSE KNIGHT VANQUISHED', 'The way back is open');
+    this.save();
   }
 
   isRectOverlapping(rect1, rect2) {
@@ -524,271 +735,222 @@ export class Game {
            rect1.y + rect1.height > rect2.y;
   }
 
+  /* --- Rendering --- */
+
   draw() {
-    // Clear canvas
-    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
-    // Apply viewport scale (for crisp pixel coordinates resolution scaling)
-    const scale = this.canvas.width / 960;
-    this.ctx.save();
-    this.ctx.scale(scale, scale);
+    const scale = this.canvas.width / VIEW_W;
+    ctx.save();
+    ctx.scale(scale, scale);
 
-    // Check states
-    if (this.state === 'PLAYING' || this.state === 'DIALOGUE' || this.state === 'PAUSED' || this.state === 'GAMEOVER') {
-      const cam = this.camera.getPos();
+    const cam = this.camera.getPos();
 
-      // 1. Draw Level Map (Tiles, Benches, background parallax)
-      this.level.draw(this.ctx, this.camera, this);
+    // 1. Level
+    this.level.draw(ctx, this.camera, this);
+    this.drawGateBarriers(ctx, cam);
 
-      // 2. Draw Monarch Wings Pickup (if spawned)
-      if (this.monarchWingsPickup) {
-        this.drawMonarchWingsItem(this.ctx, cam);
-      }
-
-      // 3. Draw Shockwaves
-      this.ctx.save();
-      this.shockwaves.forEach(sw => {
-        const sx = sw.x - cam.x;
-        const sy = sw.y - cam.y;
-        
-        // Draw crescent orange shockwave ring
-        this.ctx.fillStyle = 'rgba(243, 156, 18, 0.6)';
-        this.ctx.shadowBlur = 15;
-        this.ctx.shadowColor = '#e67e22';
-        
-        this.ctx.beginPath();
-        this.ctx.ellipse(sx + sw.width/2, sy + sw.height/2, sw.width/2, sw.height/2, 0, 0, Math.PI*2);
-        this.ctx.fill();
-        
-        // Core white streak
-        this.ctx.fillStyle = '#ffffff';
-        this.ctx.beginPath();
-        this.ctx.ellipse(sx + sw.width/2, sy + sw.height/2 + 2, sw.width/3, sw.height/4, 0, 0, Math.PI*2);
-        this.ctx.fill();
-      });
-      this.ctx.restore();
-
-      // 4. Draw Enemies
-      this.enemies.forEach(e => e.draw(this.ctx, this.camera, this));
-
-      // 4b. Draw Spell Projectiles
-      this.ctx.save();
-      this.spells.forEach(sp => {
-        const sx = sp.x - cam.x;
-        const sy = sp.y - cam.y;
-        const lifeRatio = Math.min(1, sp.life / 0.5); // Fade near end of life
-
-        if (sp.type === 'vengefulSpirit') {
-          // Glowing cyan skull orb shooting horizontally
-          this.ctx.shadowBlur = 24;
-          this.ctx.shadowColor = '#5dade2';
-          const grad = this.ctx.createRadialGradient(sx + 10, sy + 10, 2, sx + 10, sy + 10, 14);
-          grad.addColorStop(0, `rgba(255, 255, 255, ${lifeRatio})`);
-          grad.addColorStop(0.5, `rgba(93, 173, 226, ${lifeRatio * 0.9})`);
-          grad.addColorStop(1, `rgba(52, 152, 219, 0)`);
-          this.ctx.fillStyle = grad;
-          this.ctx.beginPath();
-          this.ctx.arc(sx + 10, sy + 10, 14, 0, Math.PI * 2);
-          this.ctx.fill();
-          // Bright white core
-          this.ctx.fillStyle = `rgba(255,255,255,${lifeRatio})`;
-          this.ctx.beginPath();
-          this.ctx.arc(sx + 10, sy + 10, 4, 0, Math.PI * 2);
-          this.ctx.fill();
-        } else if (sp.type === 'desolateDive') {
-          // Expanding downward blue-cyan shockwave ring
-          const alpha = Math.min(1, sp.life * 2.5);
-          this.ctx.shadowBlur = 30;
-          this.ctx.shadowColor = '#1abc9c';
-          this.ctx.strokeStyle = `rgba(26, 188, 156, ${alpha})`;
-          this.ctx.lineWidth = 5;
-          this.ctx.beginPath();
-          this.ctx.ellipse(sx + sp.width / 2, sy + sp.height / 2, sp.width / 2, sp.height / 3, 0, 0, Math.PI * 2);
-          this.ctx.stroke();
-          this.ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.3})`;
-          this.ctx.fill();
-        } else if (sp.type === 'howlingWraiths') {
-          // Upward expanding white-purple cone burst
-          const alpha = Math.min(1, sp.life * 3.0);
-          this.ctx.shadowBlur = 40;
-          this.ctx.shadowColor = '#9b59b6';
-          const grad = this.ctx.createRadialGradient(sx + sp.width/2, sy + sp.height, 5, sx + sp.width/2, sy, sp.height);
-          grad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
-          grad.addColorStop(0.4, `rgba(155, 89, 182, ${alpha * 0.7})`);
-          grad.addColorStop(1, `rgba(155, 89, 182, 0)`);
-          this.ctx.fillStyle = grad;
-          this.ctx.beginPath();
-          this.ctx.ellipse(sx + sp.width / 2, sy + sp.height / 2, sp.width / 2, sp.height / 2, 0, 0, Math.PI * 2);
-          this.ctx.fill();
-        }
-      });
-      this.ctx.restore();
-
-      // 5. Draw Player
-      if (this.player) {
-        this.player.draw(this.ctx, this.camera, this);
-      }
-
-      // 6. Draw Particle System
-      this.particles.draw(this.ctx, this.camera);
-
-
-      // --- Draw Dynamic Lighting Mask ---
-      this.drawLightingMask(this.ctx, cam);
-
-      // 7. Draw HUD (masks, soul, geo, boss hp)
-      this.ui.drawHUD(this.ctx, this.player, this.activeBoss, this.camera);
+    // 2. Monarch Wings pickup
+    if (this.monarchWingsPickup) {
+      this.drawMonarchWingsItem(ctx, cam);
     }
 
-    this.ctx.restore();
+    // 3. Shockwaves
+    ctx.save();
+    this.shockwaves.forEach(sw => {
+      const sx = sw.x - cam.x;
+      const sy = sw.y - cam.y;
+
+      ctx.fillStyle = 'rgba(243, 156, 18, 0.6)';
+      ctx.shadowBlur = 15;
+      ctx.shadowColor = '#e67e22';
+
+      ctx.beginPath();
+      ctx.ellipse(sx + sw.width / 2, sy + sw.height / 2, sw.width / 2, sw.height / 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(sx + sw.width / 2, sy + sw.height / 2 + 2, sw.width / 3, sw.height / 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+
+    // 4. Enemies
+    this.enemies.forEach(e => e.draw(ctx, this.camera, this));
+
+    // 5. Spells
+    this.drawSpells(ctx, cam);
+
+    // 6. Player
+    if (this.player) {
+      this.player.draw(ctx, this.camera, this);
+    }
+
+    // 7. Particles
+    this.particles.draw(ctx, this.camera);
+
+    // 8. Lighting
+    this.drawLightingMask(ctx, cam);
+
+    // 9. HUD
+    if (this.state !== 'MENU') {
+      this.ui.drawHUD(ctx, this);
+    }
+
+    // 10. Room transition fade
+    if (this.transition) {
+      const t = this.transition.t;
+      const alpha = t < TRANSITION_TIME ? t / TRANSITION_TIME : 1 - (t - TRANSITION_TIME) / TRANSITION_TIME;
+      ctx.fillStyle = 'rgba(0, 0, 0, ' + Math.max(0, Math.min(1, alpha)) + ')';
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    }
+
+    ctx.restore();
+  }
+
+  drawSpells(ctx, cam) {
+    ctx.save();
+    this.spells.forEach(sp => {
+      const sx = sp.x - cam.x;
+      const sy = sp.y - cam.y;
+      const lifeRatio = Math.min(1, sp.life / 0.5);
+
+      if (sp.type === 'vengefulSpirit') {
+        ctx.shadowBlur = 24;
+        ctx.shadowColor = '#5dade2';
+        const grad = ctx.createRadialGradient(sx + 10, sy + 10, 2, sx + 10, sy + 10, 14);
+        grad.addColorStop(0, 'rgba(255, 255, 255, ' + lifeRatio + ')');
+        grad.addColorStop(0.5, 'rgba(93, 173, 226, ' + (lifeRatio * 0.9) + ')');
+        grad.addColorStop(1, 'rgba(52, 152, 219, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(sx + 10, sy + 10, 14, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(255,255,255,' + lifeRatio + ')';
+        ctx.beginPath();
+        ctx.arc(sx + 10, sy + 10, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (sp.type === 'desolateDive') {
+        const alpha = Math.min(1, sp.life * 2.5);
+        ctx.shadowBlur = 30;
+        ctx.shadowColor = '#1abc9c';
+        ctx.strokeStyle = 'rgba(26, 188, 156, ' + alpha + ')';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(sx + sp.width / 2, sy + sp.height / 2, sp.width / 2, sp.height / 3, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255, 255, 255, ' + (alpha * 0.3) + ')';
+        ctx.fill();
+      } else if (sp.type === 'howlingWraiths') {
+        const alpha = Math.min(1, sp.life * 3.0);
+        ctx.shadowBlur = 40;
+        ctx.shadowColor = '#9b59b6';
+        const grad = ctx.createRadialGradient(sx + sp.width / 2, sy + sp.height, 5, sx + sp.width / 2, sy, sp.height);
+        grad.addColorStop(0, 'rgba(255, 255, 255, ' + alpha + ')');
+        grad.addColorStop(0.4, 'rgba(155, 89, 182, ' + (alpha * 0.7) + ')');
+        grad.addColorStop(1, 'rgba(155, 89, 182, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(sx + sp.width / 2, sy + sp.height / 2, sp.width / 2, sp.height / 2, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+    ctx.restore();
+  }
+
+  // Sealed arena doors get a visible ward so the lock does not feel like a bug
+  drawGateBarriers(ctx, cam) {
+    if (!this.activeBoss || this.activeBoss.isDead) return;
+
+    this.level.currentRoom.gates.forEach(gate => {
+      if (!gate.lockable) return;
+      const gx = gate.x - cam.x;
+      const gy = gate.y - cam.y;
+      const pulse = 0.55 + Math.sin(this.level.pulseTime * 5) * 0.2;
+
+      ctx.save();
+      const grad = ctx.createLinearGradient(gx, 0, gx + gate.width, 0);
+      grad.addColorStop(0, 'rgba(231, 76, 60, ' + (0.55 * pulse) + ')');
+      grad.addColorStop(0.5, 'rgba(255, 220, 180, ' + (0.35 * pulse) + ')');
+      grad.addColorStop(1, 'rgba(231, 76, 60, ' + (0.55 * pulse) + ')');
+      ctx.fillStyle = grad;
+      ctx.shadowBlur = 18;
+      ctx.shadowColor = '#e74c3c';
+      ctx.fillRect(gx, gy, gate.width, gate.height);
+      ctx.restore();
+    });
   }
 
   drawLightingMask(ctx, cam) {
     const lCtx = this.lightCtx;
-    
-    // Clear light canvas
-    lCtx.clearRect(0, 0, 960, 540);
+    const room = this.level.currentRoom;
 
-    // Dark ambient fog (much lighter to keep the world visible)
-    let ambientColor = 'rgba(6, 8, 18, 0.55)';
-    if (this.level.currentRoomIndex === 1) {
-      ambientColor = 'rgba(4, 6, 14, 0.60)';
-    } else if (this.level.currentRoomIndex === 2) {
-      ambientColor = 'rgba(3, 3, 7, 0.65)';
-    }
+    lCtx.clearRect(0, 0, VIEW_W, VIEW_H);
 
-    lCtx.fillStyle = ambientColor;
-    lCtx.fillRect(0, 0, 960, 540);
+    lCtx.fillStyle = room.ambient || 'rgba(6, 8, 18, 0.55)';
+    lCtx.fillRect(0, 0, VIEW_W, VIEW_H);
 
-    // Set carve-out mode
     lCtx.globalCompositeOperation = 'destination-out';
 
-    // 1. Player light source (warm white/blue, glows when focusing)
+    const carve = (x, y, radius, inner = 0.1) => {
+      const grad = lCtx.createRadialGradient(x, y, radius * inner, x, y, radius);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.8)');
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      lCtx.fillStyle = grad;
+      lCtx.beginPath();
+      lCtx.arc(x, y, radius, 0, Math.PI * 2);
+      lCtx.fill();
+    };
+
     if (this.player) {
       const px = this.player.x + this.player.width / 2 - cam.x;
       const py = this.player.y + this.player.height / 2 - cam.y;
-      
-      let radius = 180;
-      if (this.player.isFocusing) {
-        radius = 260 + Math.random() * 15;
-      } else if (this.player.isDashing) {
-        radius = 220;
-      }
-
-      const grad = lCtx.createRadialGradient(px, py, 15, px, py, radius);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
-      grad.addColorStop(0.4, 'rgba(255, 255, 255, 0.85)');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      
-      lCtx.fillStyle = grad;
-      lCtx.beginPath();
-      lCtx.arc(px, py, radius, 0, Math.PI * 2);
-      lCtx.fill();
+      let radius = 190;
+      if (this.player.isFocusing) radius = 270 + Math.random() * 15;
+      else if (this.player.isDashing) radius = 230;
+      carve(px, py, radius, 0.08);
     }
 
-    // 2. Benches light sources
-    const room = this.level.currentRoom;
-    room.benches.forEach(bench => {
-      const bx = bench.x + bench.width / 2 - cam.x;
-      const by = bench.y + 10 - cam.y;
-      
-      const grad = lCtx.createRadialGradient(bx, by, 15, bx, by, 150);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-      grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.7)');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-      lCtx.fillStyle = grad;
-      lCtx.beginPath();
-      lCtx.arc(bx, by, 150, 0, Math.PI * 2);
-      lCtx.fill();
-    });
-
-    // 3. Lore Tablets light sources
-    room.tablets.forEach(tab => {
-      const tx = tab.x + 15 - cam.x;
-      const ty = tab.y + 22 - cam.y;
-
-      const grad = lCtx.createRadialGradient(tx, ty, 5, tx, ty, 75);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
-      grad.addColorStop(0.4, 'rgba(255, 255, 255, 0.5)');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-      lCtx.fillStyle = grad;
-      lCtx.beginPath();
-      lCtx.arc(tx, ty, 75, 0, Math.PI * 2);
-      lCtx.fill();
-    });
-
-    // 4. Destructible Geo Rocks (subtle gold glow)
+    room.benches.forEach(bench => carve(bench.x + bench.width / 2 - cam.x, bench.y + 10 - cam.y, 160));
+    room.tablets.forEach(tab => carve(tab.x + 15 - cam.x, tab.y + 22 - cam.y, 80, 0.06));
     room.geoRocks.forEach(rock => {
-      if (rock.isBroken) return;
-      const rx = rock.x + 20 - cam.x;
-      const ry = rock.y + 20 - cam.y;
-
-      const grad = lCtx.createRadialGradient(rx, ry, 5, rx, ry, 55);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.6)');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-      lCtx.fillStyle = grad;
-      lCtx.beginPath();
-      lCtx.arc(rx, ry, 55, 0, Math.PI * 2);
-      lCtx.fill();
+      if (!rock.isBroken) carve(rock.x + 20 - cam.x, rock.y + 20 - cam.y, 60, 0.08);
     });
 
-    // 5. Bioluminescent Plants (soft blue glow in room 1)
-    if (this.level.currentRoomIndex === 1) {
-      const pulse = 0.5 + Math.sin(this.level.pulseTime * 2) * 0.25;
-      const plantLocations = [
-        { x: 380, y: 550 },
-        { x: 670, y: 710 },
-        { x: 1300, y: 750 },
-        { x: 1720, y: 430 }
-      ];
-
-      plantLocations.forEach(p => {
-        const px = p.x - cam.x;
-        const py = p.y - cam.y;
-        const rad = 70 * (0.8 + 0.2 * pulse);
-
-        const grad = lCtx.createRadialGradient(px, py - 10, 5, px, py - 10, rad);
-        grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-        grad.addColorStop(0.3, 'rgba(255, 255, 255, 0.6)');
-        grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-        lCtx.fillStyle = grad;
-        lCtx.beginPath();
-        lCtx.arc(px, py - 10, rad, 0, Math.PI * 2);
-        lCtx.fill();
-      });
+    if (room.plants) {
+      const pulse = 0.85 + Math.sin(this.level.pulseTime * 2) * 0.15;
+      room.plants.forEach(p => carve(p.x - cam.x, p.y - 10 - cam.y, 75 * pulse, 0.07));
     }
 
-    // 6. Monarch Wings pickup (glowing cyan orb)
+    if (room.well) {
+      carve(room.well.x + room.well.width / 2 - cam.x, room.well.y - cam.y, 110, 0.08);
+    }
+
     if (this.monarchWingsPickup) {
-      const mx = this.monarchWingsPickup.x + 16 - cam.x;
-      const my = this.monarchWingsPickup.y + 16 - cam.y;
-      
-      const grad = lCtx.createRadialGradient(mx, my, 5, mx, my, 85);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
-      grad.addColorStop(0.4, 'rgba(255, 255, 255, 0.7)');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-      lCtx.fillStyle = grad;
-      lCtx.beginPath();
-      lCtx.arc(mx, my, 85, 0, Math.PI * 2);
-      lCtx.fill();
+      carve(this.monarchWingsPickup.x + 16 - cam.x, this.monarchWingsPickup.y + 16 - cam.y, 90, 0.06);
     }
 
-    // Reset composite mode
+    this.spells.forEach(sp => {
+      carve(sp.x + sp.width / 2 - cam.x, sp.y + sp.height / 2 - cam.y, 110, 0.05);
+    });
+
+    this.shockwaves.forEach(sw => {
+      carve(sw.x + sw.width / 2 - cam.x, sw.y + sw.height / 2 - cam.y, 70, 0.05);
+    });
+
     lCtx.globalCompositeOperation = 'source-over';
 
-    // Apply soft vignette gradient (subtler)
-    const vigGrad = lCtx.createRadialGradient(480, 270, 320, 480, 270, 580);
+    // Soft vignette
+    const vigGrad = lCtx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, 320, VIEW_W / 2, VIEW_H / 2, 580);
     vigGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
     vigGrad.addColorStop(1, 'rgba(3, 5, 10, 0.35)');
     lCtx.fillStyle = vigGrad;
-    lCtx.fillRect(0, 0, 960, 540);
+    lCtx.fillRect(0, 0, VIEW_W, VIEW_H);
 
-    // Draw the lighting mask on the main screen context
     ctx.drawImage(this.lightCanvas, 0, 0);
   }
 
@@ -798,31 +960,28 @@ export class Game {
     const t = Date.now() * 0.003;
 
     ctx.save();
-    // Floating bounce
     ctx.translate(mx + 16, my + 16 + Math.sin(t * 2) * 5);
-    
-    // Draw glowing double wings symbol (blue-cyan color)
+
     ctx.strokeStyle = '#5dedf8';
     ctx.fillStyle = 'rgba(93, 237, 248, 0.3)';
     ctx.lineWidth = 2;
     ctx.shadowBlur = 15;
     ctx.shadowColor = '#5dedf8';
 
-    // Left Wing
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.quadraticCurveTo(-15, -15, -18, -4);
     ctx.quadraticCurveTo(-10, 5, 0, 0);
-    ctx.fill(); ctx.stroke();
+    ctx.fill();
+    ctx.stroke();
 
-    // Right Wing
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.quadraticCurveTo(15, -15, 18, -4);
     ctx.quadraticCurveTo(10, 5, 0, 0);
-    ctx.fill(); ctx.stroke();
+    ctx.fill();
+    ctx.stroke();
 
-    // Glowing core orb
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.arc(0, -2, 4, 0, Math.PI * 2);

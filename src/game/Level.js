@@ -1,8 +1,40 @@
+const TS = 40;
+
+function mulberry32(seed) {
+  let a = seed | 0;
+  return function () {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeGrid(rows, cols) {
+  const grid = [];
+  for (let r = 0; r < rows; r++) grid.push(new Array(cols).fill(0));
+  for (let c = 0; c < cols; c++) {
+    grid[0][c] = 1;
+    grid[rows - 1][c] = 1;
+  }
+  for (let r = 0; r < rows; r++) {
+    grid[r][0] = 1;
+    grid[r][cols - 1] = 1;
+  }
+  return grid;
+}
+
+function fill(grid, r0, c0, r1, c1, value = 1) {
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) grid[r][c] = value;
+  }
+}
+
 export class Level {
   constructor() {
-    this.tileSize = 40;
+    this.tileSize = TS;
     this.currentRoomIndex = 0;
-    
+
     this.rooms = [
       this.createDirtmouthRoom(),
       this.createCrossroadsRoom(),
@@ -11,6 +43,9 @@ export class Level {
 
     // Pulsing timer for bioluminescent elements
     this.pulseTime = 0;
+
+    // Static tile layers, painted once per room
+    this.layers = [];
   }
 
   get currentRoom() {
@@ -43,219 +78,281 @@ export class Level {
   }
 
   loadRoom(index) {
-    if (index >= 0 && index < this.rooms.length) {
-      this.currentRoomIndex = index;
-      
-      // Reset destructible rock healths
-      this.rooms[index].geoRocks.forEach(rock => {
-        rock.hp = rock.maxHp;
-        rock.isBroken = false;
-      });
+    if (index < 0 || index >= this.rooms.length) return null;
 
-      return this.currentRoom;
-    }
-    return null;
+    this.currentRoomIndex = index;
+
+    // Reset destructible rock healths
+    this.rooms[index].geoRocks.forEach(rock => {
+      rock.hp = rock.maxHp;
+      rock.isBroken = false;
+    });
+
+    return this.currentRoom;
   }
 
   update(deltaTime) {
     this.pulseTime += deltaTime;
   }
 
-  draw(ctx, camera, game) {
-    const cam = camera.getPos();
-    const startCol = Math.max(0, Math.floor(cam.x / this.tileSize));
-    const endCol = Math.min(this.cols - 1, Math.ceil((cam.x + camera.viewportWidth) / this.tileSize));
-    const startRow = Math.max(0, Math.floor(cam.y / this.tileSize));
-    const endRow = Math.min(this.rows - 1, Math.ceil((cam.y + camera.viewportHeight) / this.tileSize));
+  /* --- Static layer painting --- */
 
-    // 1. Draw Parallax Backgrounds (Layers 1-3)
-    this.drawParallaxBackground(ctx, camera, game);
+  getRoomLayer(index) {
+    if (this.layers[index]) return this.layers[index];
 
-    // 2. Draw Interactive level objects (Benches, Tablets, Geo Rocks)
-    this.drawInteractables(ctx, cam);
+    const room = this.rooms[index];
+    const canvas = document.createElement('canvas');
+    canvas.width = room.grid[0].length * TS;
+    canvas.height = room.grid.length * TS;
+    const ctx = canvas.getContext('2d');
 
-    // 3. Draw Organic Tiles (Ground, Walls, Ceilings)
-    ctx.save();
-    for (let r = startRow; r <= endRow; r++) {
-      for (let c = startCol; c <= endCol; c++) {
-        const tile = this.rooms[this.currentRoomIndex].grid[r][c];
-        const tx = c * this.tileSize - cam.x;
-        const ty = r * this.tileSize - cam.y;
+    const solid = (r, c) => {
+      if (r < 0 || r >= room.grid.length || c < 0 || c >= room.grid[0].length) return true;
+      return room.grid[r][c] === 1;
+    };
 
-        if (tile === 1) {
-          this.drawOrganicTile(ctx, r, c, tx, ty);
-        } 
-        else if (tile === 2) {
-          this.drawOrganicSpikes(ctx, tx, ty);
-        }
+    for (let r = 0; r < room.grid.length; r++) {
+      for (let c = 0; c < room.grid[0].length; c++) {
+        const tile = room.grid[r][c];
+        if (tile === 1) this.paintRock(ctx, room, r, c, solid);
+        else if (tile === 2) this.paintSpikes(ctx, r, c);
       }
     }
-    ctx.restore();
 
-    // 4. Draw Foreground silhouette overlay layer (Layer 5 - 1.3x speed)
-    this.drawForegroundOverlay(ctx, camera);
+    this.layers[index] = canvas;
+    return canvas;
   }
 
-  drawOrganicTile(ctx, r, c, tx, ty) {
-    // Check neighbor states to draw hand-drawn organic curves
-    const upSolid = this.isSolid(r - 1, c);
-    const downSolid = this.isSolid(r + 1, c);
-    const leftSolid = this.isSolid(r, c - 1);
-    const rightSolid = this.isSolid(r, c + 1);
+  paintRock(ctx, room, r, c, solid) {
+    const x = c * TS;
+    const y = r * TS;
+    const up = solid(r - 1, c);
+    const down = solid(r + 1, c);
+    const left = solid(r, c - 1);
+    const right = solid(r, c + 1);
+    const enclosed = up && down && left && right;
+    const rnd = mulberry32(r * 7919 + c * 104729 + room.seed);
 
-    const ts = this.tileSize;
+    // Base mass
+    const base = ctx.createLinearGradient(0, y, 0, y + TS);
+    base.addColorStop(0, enclosed ? '#10161f' : '#182130');
+    base.addColorStop(1, enclosed ? '#0a0e15' : '#0c1119');
+    ctx.fillStyle = base;
+    ctx.fillRect(x, y, TS, TS);
 
-    // Draw main base rock block
-    ctx.beginPath();
-    ctx.rect(tx, ty, ts, ts);
-    const grad = ctx.createLinearGradient(tx, ty, tx, ty + ts);
-    grad.addColorStop(0, '#151b24');
-    grad.addColorStop(1, '#0b0e14');
-    ctx.fillStyle = grad;
-    ctx.fill();
-
-    ctx.strokeStyle = '#222f3e';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(tx, ty, ts, ts);
-
-    // Render curves on edges
-    ctx.strokeStyle = '#2c3e50';
-    ctx.fillStyle = '#0f141b';
-    ctx.lineWidth = 2.5;
-
-    // --- 1. Floor edge (Bumpy, mossy top) ---
-    if (!upSolid) {
-      ctx.save();
-      // Draw organic jagged surface
-      ctx.beginPath();
-      ctx.moveTo(tx, ty + 2);
-      ctx.quadraticCurveTo(tx + ts * 0.25, ty - 3, tx + ts * 0.5, ty + 1);
-      ctx.quadraticCurveTo(tx + ts * 0.75, ty + 4, tx + ts, ty + 2);
-      ctx.lineTo(tx + ts, ty + ts * 0.3);
-      ctx.lineTo(tx, ty + ts * 0.3);
-      ctx.closePath();
-      ctx.fillStyle = '#0f131a';
-      ctx.fill();
-      ctx.stroke();
-
-      // Moss tufts (glowing green/blue grass strands)
-      ctx.strokeStyle = this.currentRoomIndex === 1 ? '#1abc9c' : '#45b3e0'; // crossroads teal, dirtmouth soft blue
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      // Left tuft
-      ctx.moveTo(tx + 8, ty); ctx.lineTo(tx + 6, ty - 6);
-      ctx.moveTo(tx + 8, ty); ctx.lineTo(tx + 10, ty - 4);
-      // Right tuft
-      ctx.moveTo(tx + ts - 12, ty + 2); ctx.lineTo(tx + ts - 14, ty - 5);
-      ctx.moveTo(tx + ts - 12, ty + 2); ctx.lineTo(tx + ts - 9, ty - 4);
-      ctx.stroke();
-      ctx.restore();
+    // Mineral speckle
+    for (let i = 0; i < 7; i++) {
+      const light = rnd() > 0.5;
+      ctx.fillStyle = light ? 'rgba(120, 150, 190, 0.05)' : 'rgba(0, 0, 0, 0.22)';
+      ctx.fillRect(x + rnd() * TS, y + rnd() * TS, 2 + rnd() * 6, 1 + rnd() * 3);
     }
 
-    // --- 2. Ceiling edge (Downward pointing jagged rocks and vines) ---
-    if (!downSolid) {
-      ctx.save();
+    if (enclosed) return;
+
+    // Soft inner shadow so exposed faces read as raised
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    if (up) ctx.fillRect(x, y, TS, 6);
+    if (left) ctx.fillRect(x, y, 5, TS);
+    if (right) ctx.fillRect(x + TS - 5, y, 5, TS);
+
+    // Top face: wavy cap, rim light and moss
+    if (!up) {
       ctx.beginPath();
-      ctx.moveTo(tx, ty + ts - 2);
-      ctx.quadraticCurveTo(tx + ts * 0.3, ty + ts + 4, tx + ts * 0.5, ty + ts - 2);
-      ctx.quadraticCurveTo(tx + ts * 0.7, ty + ts - 5, tx + ts, ty + ts - 1);
-      ctx.lineTo(tx + ts, ty + ts * 0.7);
-      ctx.lineTo(tx, ty + ts * 0.7);
+      ctx.moveTo(x, y + 3);
+      ctx.bezierCurveTo(x + TS * 0.25, y - 2, x + TS * 0.5, y + 5, x + TS * 0.75, y + 1);
+      ctx.lineTo(x + TS, y + 3);
+      ctx.lineTo(x + TS, y + 10);
+      ctx.lineTo(x, y + 10);
       ctx.closePath();
-      ctx.fillStyle = '#0a0d14';
+      ctx.fillStyle = '#253247';
       ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(x, y + 3);
+      ctx.bezierCurveTo(x + TS * 0.25, y - 2, x + TS * 0.5, y + 5, x + TS * 0.75, y + 1);
+      ctx.lineTo(x + TS, y + 3);
+      ctx.strokeStyle = room.accent;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      // Moss tufts
+      ctx.strokeStyle = room.accent;
+      ctx.lineWidth = 1.4;
+      ctx.globalAlpha = 0.8;
+      ctx.beginPath();
+      const tufts = 2 + Math.floor(rnd() * 2);
+      for (let i = 0; i < tufts; i++) {
+        const tx = x + 5 + rnd() * (TS - 10);
+        const lean = rnd() * 5 - 2.5;
+        const h = 3 + rnd() * 5;
+        ctx.moveTo(tx, y + 2);
+        ctx.lineTo(tx + lean, y - h);
+        ctx.moveTo(tx + 2, y + 2);
+        ctx.lineTo(tx + 2 + lean * 0.6, y - h * 0.7);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Bottom face: jagged overhang
+    if (!down) {
+      ctx.beginPath();
+      ctx.moveTo(x, y + TS - 1);
+      ctx.lineTo(x + TS * 0.2, y + TS + 3);
+      ctx.lineTo(x + TS * 0.45, y + TS - 2);
+      ctx.lineTo(x + TS * 0.7, y + TS + 4);
+      ctx.lineTo(x + TS, y + TS - 1);
+      ctx.lineTo(x + TS, y + TS - 7);
+      ctx.lineTo(x, y + TS - 7);
+      ctx.closePath();
+      ctx.fillStyle = '#080b11';
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(110, 140, 180, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, y + TS - 1);
+      ctx.lineTo(x + TS * 0.2, y + TS + 3);
+      ctx.lineTo(x + TS * 0.45, y + TS - 2);
+      ctx.lineTo(x + TS * 0.7, y + TS + 4);
+      ctx.lineTo(x + TS, y + TS - 1);
       ctx.stroke();
 
-      // Hanging roots / vines
+      // Hanging root
       if ((r + c) % 3 === 0) {
         ctx.strokeStyle = '#1b2631';
-        ctx.lineWidth = 2.0;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.moveTo(tx + ts * 0.4, ty + ts);
-        ctx.bezierCurveTo(tx + ts*0.3, ty + ts + 15, tx + ts*0.6, ty + ts + 18, tx + ts*0.45, ty + ts + 32);
+        ctx.moveTo(x + TS * 0.4, y + TS);
+        ctx.bezierCurveTo(x + TS * 0.3, y + TS + 14, x + TS * 0.6, y + TS + 18, x + TS * 0.45, y + TS + 30);
         ctx.stroke();
-        
-        // Leaf on vine end
-        ctx.fillStyle = this.currentRoomIndex === 1 ? 'rgba(26,188,156,0.5)' : 'rgba(70,160,220,0.5)';
+
+        ctx.fillStyle = room.accent;
+        ctx.globalAlpha = 0.5;
         ctx.beginPath();
-        ctx.arc(tx + ts * 0.45, ty + ts + 32, 2.5, 0, Math.PI * 2);
+        ctx.arc(x + TS * 0.45, y + TS + 30, 2.5, 0, Math.PI * 2);
         ctx.fill();
+        ctx.globalAlpha = 1;
       }
-      ctx.restore();
     }
 
-    // --- 3. Left Wall edge ---
-    if (!leftSolid) {
-      ctx.save();
+    // Side faces
+    if (!left) {
+      ctx.strokeStyle = 'rgba(120, 155, 200, 0.28)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(tx + 2, ty);
-      ctx.quadraticCurveTo(tx - 3, ty + ts * 0.5, tx + 1, ty + ts);
-      ctx.strokeStyle = '#2c3e50';
+      ctx.moveTo(x + 1.5, y + (up ? 0 : 4));
+      ctx.lineTo(x + 1.5, y + TS - (down ? 0 : 4));
       ctx.stroke();
-      ctx.restore();
     }
-
-    // --- 4. Right Wall edge ---
-    if (!rightSolid) {
-      ctx.save();
+    if (!right) {
+      ctx.strokeStyle = 'rgba(120, 155, 200, 0.28)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(tx + ts - 2, ty);
-      ctx.quadraticCurveTo(tx + ts + 3, ty + ts * 0.5, tx + ts - 1, ty + ts);
-      ctx.strokeStyle = '#2c3e50';
+      ctx.moveTo(x + TS - 1.5, y + (up ? 0 : 4));
+      ctx.lineTo(x + TS - 1.5, y + TS - (down ? 0 : 4));
       ctx.stroke();
-      ctx.restore();
     }
 
-    // Rock cracks and internal texture details
-    if ((r * c) % 5 === 0) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+    // Round off convex corners so the silhouette is not a perfect grid
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000';
+    const radius = 7;
+    if (!up && !left) {
       ctx.beginPath();
-      ctx.moveTo(tx + 8, ty + 12);
-      ctx.lineTo(tx + 22, ty + 28);
-      ctx.lineTo(tx + 18, ty + 32);
+      ctx.moveTo(x, y);
+      ctx.arc(x, y, radius, 0, Math.PI / 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (!up && !right) {
+      ctx.beginPath();
+      ctx.moveTo(x + TS, y);
+      ctx.arc(x + TS, y, radius, Math.PI / 2, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (!down && !left) {
+      ctx.beginPath();
+      ctx.moveTo(x, y + TS);
+      ctx.arc(x, y + TS, radius, -Math.PI / 2, 0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (!down && !right) {
+      ctx.beginPath();
+      ctx.moveTo(x + TS, y + TS);
+      ctx.arc(x + TS, y + TS, radius, Math.PI, Math.PI * 1.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    // Hairline cracks
+    if (rnd() > 0.72) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      const sx = x + 8 + rnd() * (TS - 16);
+      const sy = y + 8 + rnd() * (TS - 16);
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + 8, sy + 10);
+      ctx.lineTo(sx + 4, sy + 16);
       ctx.stroke();
     }
   }
 
-  drawOrganicSpikes(ctx, tx, ty) {
-    const ts = this.tileSize;
-    ctx.save();
-    
-    // Draw highly jagged, detailed procedural spikes
+  paintSpikes(ctx, r, c) {
+    const x = c * TS;
+    const y = r * TS;
     const spikeCount = 3;
-    const w = ts / spikeCount;
+    const w = TS / spikeCount;
 
+    ctx.save();
     ctx.beginPath();
     for (let i = 0; i < spikeCount; i++) {
-      const sx = tx + i * w;
-      // Jagged tip with curves
-      ctx.moveTo(sx, ty + ts);
-      ctx.quadraticCurveTo(sx + w * 0.2, ty + ts * 0.4, sx + w * 0.5, ty + 3);
-      ctx.quadraticCurveTo(sx + w * 0.8, ty + ts * 0.4, sx + w, ty + ts);
+      const sx = x + i * w;
+      ctx.moveTo(sx, y + TS);
+      ctx.quadraticCurveTo(sx + w * 0.2, y + TS * 0.4, sx + w * 0.5, y + 3);
+      ctx.quadraticCurveTo(sx + w * 0.8, y + TS * 0.4, sx + w, y + TS);
     }
     ctx.closePath();
 
-    const grad = ctx.createLinearGradient(tx, ty, tx, ty + ts);
-    grad.addColorStop(0, '#566573');
-    grad.addColorStop(0.5, '#2e4053');
-    grad.addColorStop(1, '#1a252f');
+    const grad = ctx.createLinearGradient(x, y, x, y + TS);
+    grad.addColorStop(0, '#7f8fa0');
+    grad.addColorStop(0.45, '#3a4c60');
+    grad.addColorStop(1, '#141c26');
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // Sharp highlights
-    ctx.strokeStyle = '#95a5a6';
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#b9c6d4';
+    ctx.lineWidth = 1.1;
     ctx.stroke();
 
-    // Little details on floor spikes
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    // Edge glints
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
     for (let i = 0; i < spikeCount; i++) {
       ctx.beginPath();
-      ctx.arc(tx + i * w + w * 0.5, ty + 15, 2, 0, Math.PI * 2);
+      ctx.moveTo(x + i * w + w * 0.5, y + 4);
+      ctx.lineTo(x + i * w + w * 0.62, y + TS * 0.55);
+      ctx.lineTo(x + i * w + w * 0.5, y + TS * 0.5);
+      ctx.closePath();
       ctx.fill();
     }
-
     ctx.restore();
+  }
+
+  /* --- Rendering --- */
+
+  draw(ctx, camera, game) {
+    const cam = camera.getPos();
+
+    this.drawParallaxBackground(ctx, camera, game);
+    this.drawInteractables(ctx, cam);
+    ctx.drawImage(this.getRoomLayer(this.currentRoomIndex), -cam.x, -cam.y);
+    this.drawForegroundOverlay(ctx, camera);
   }
 
   drawParallaxBackground(ctx, camera, game) {
@@ -263,96 +360,43 @@ export class Level {
     const w = camera.viewportWidth;
     const h = camera.viewportHeight;
 
-    // Layer 0: Flat ambient fog color
     ctx.fillStyle = this.currentRoom.bgGradient;
     ctx.fillRect(0, 0, w, h);
 
-    // Draw custom background images if loaded!
-    const bgImg = game && game.processedAssets && (
-      this.currentRoomIndex === 0 ? game.processedAssets['dirtmouthBg'] : game.processedAssets['cavernBg']
-    );
+    const bg = game && game.backgrounds ? game.backgrounds[this.currentRoom.bgKey] : null;
+    if (bg) {
+      const dh = h * 1.12;
+      const dw = (bg.width / bg.height) * dh;
+      const parallax = cam.x * 0.16;
+      const vertical = Math.max(-(dh - h), Math.min(0, -(cam.y - camera.minY) * 0.1));
+      const first = Math.floor(parallax / dw) - 1;
+      const last = first + Math.ceil(w / dw) + 2;
 
-    if (bgImg) {
       ctx.save();
-      ctx.globalAlpha = 0.55; // Blend background image nicely
-      const scrollX = -(cam.x * 0.15) % bgImg.width;
-      const scrollY = -(cam.y * 0.15);
-      
-      // Draw repeating background tiles
-      ctx.drawImage(bgImg, scrollX - bgImg.width, scrollY, bgImg.width, h);
-      ctx.drawImage(bgImg, scrollX, scrollY, bgImg.width, h);
-      ctx.drawImage(bgImg, scrollX + bgImg.width, scrollY, bgImg.width, h);
+      ctx.globalAlpha = 0.92;
+      for (let i = first; i <= last; i++) {
+        const sx = i * dw - parallax;
+        if (sx > w || sx + dw < 0) continue;
+        if ((i & 1) !== 0) {
+          ctx.save();
+          ctx.translate(sx + dw, vertical);
+          ctx.scale(-1, 1);
+          ctx.drawImage(bg, 0, 0, dw, dh);
+          ctx.restore();
+        } else {
+          ctx.drawImage(bg, sx, vertical, dw, dh);
+        }
+      }
       ctx.restore();
     }
 
-    // Layer 1: Far Cavernous silhouettes (0.12x speed)
-    ctx.save();
-    ctx.globalAlpha = 0.12;
-    ctx.fillStyle = '#070a14';
-    const l1X = -(cam.x * 0.12) % 480;
-    for (let x = l1X - 480; x < w + 480; x += 480) {
-      // Big hazy cavern hills
-      ctx.beginPath();
-      ctx.moveTo(x, h);
-      ctx.quadraticCurveTo(x + 120, h - 320, x + 240, h - 220);
-      ctx.quadraticCurveTo(x + 360, h - 380, x + 480, h);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Layer 2: Mid Cavern Ruins & Gothic arches (0.35x speed)
-    ctx.save();
-    ctx.globalAlpha = 0.32;
-    ctx.fillStyle = '#0c1220';
-    const l2X = -(cam.x * 0.35) % 640;
-    for (let x = l2X - 640; x < w + 640; x += 640) {
-      // Giant broken pillars
-      ctx.fillRect(x + 80, h - 380, 50, 380);
-      ctx.fillRect(x + 480, h - 420, 65, 420);
-
-      // Gothic arches connecting pillars
-      ctx.strokeStyle = '#0c1220';
-      ctx.lineWidth = 18;
-      ctx.beginPath();
-      ctx.arc(x + 300, h - 200, 160, Math.PI, 0);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Layer 3: Close ruins elements & glowing crystals (0.65x speed)
-    ctx.save();
-    ctx.globalAlpha = 0.55;
-    ctx.fillStyle = '#0f182c';
-    const l3X = -(cam.x * 0.65) % 800;
-    
-    // Pulse crystal brightness
-    const crystalGlow = 0.4 + Math.sin(this.pulseTime * 2.5) * 0.25;
-
-    for (let x = l3X - 800; x < w + 800; x += 800) {
-      // Small columns
-      ctx.fillRect(x + 150, h - 240, 24, 240);
-      ctx.fillRect(x + 600, h - 280, 30, 280);
-
-      // Draw bioluminescent glowing crystal formations in midground!
-      ctx.save();
-      ctx.fillStyle = 'rgba(77, 182, 235, ' + crystalGlow + ')';
-      ctx.shadowBlur = 15;
-      ctx.shadowColor = '#4db6eb';
-
-      // Crystal clusters at base of pillars
-      ctx.beginPath();
-      ctx.moveTo(x + 140, h);
-      ctx.lineTo(x + 144, h - 25);
-      ctx.lineTo(x + 150, h);
-      ctx.moveTo(x + 152, h);
-      ctx.lineTo(x + 157, h - 32);
-      ctx.lineTo(x + 163, h);
-      ctx.fill();
-      
-      ctx.restore();
-    }
-    ctx.restore();
+    // Depth haze: pushes the painting back behind the playable tiles
+    const haze = ctx.createLinearGradient(0, 0, 0, h);
+    haze.addColorStop(0, 'rgba(3, 5, 10, 0.62)');
+    haze.addColorStop(0.55, 'rgba(3, 5, 10, 0.28)');
+    haze.addColorStop(1, 'rgba(3, 5, 10, 0.72)');
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, 0, w, h);
   }
 
   drawForegroundOverlay(ctx, camera) {
@@ -360,43 +404,37 @@ export class Level {
     const w = camera.viewportWidth;
     const h = camera.viewportHeight;
 
-    // Layer 5: Large out-of-focus foreground columns and foliage (1.25x speed)
+    // Thin out-of-focus vines at the screen edge; kept sparse so they never hide the action
     ctx.save();
-    ctx.fillStyle = '#05070a'; // Absolute pitch dark silhouette
-    
-    const fgX = -(cam.x * 1.25) % 900;
-    
-    for (let x = fgX - 900; x < w + 900; x += 900) {
-      // Giant foreground column
-      ctx.fillRect(x + 50, -50, 80, h + 100);
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = '#04060a';
+    const fgX = -(cam.x * 1.25) % 1400;
 
-      // Hanging foreground heavy vines
+    for (let x = fgX - 1400; x < w + 1400; x += 1400) {
       ctx.beginPath();
-      ctx.moveTo(x + 350, 0);
-      ctx.bezierCurveTo(x + 330, 100, x + 380, 150, x + 360, 260);
-      ctx.lineTo(x + 390, 260);
-      ctx.bezierCurveTo(x + 400, 150, x + 360, 100, x + 380, 0);
+      ctx.moveTo(x + 350, -10);
+      ctx.bezierCurveTo(x + 340, 60, x + 372, 100, x + 358, 170);
+      ctx.lineTo(x + 374, 170);
+      ctx.bezierCurveTo(x + 386, 100, x + 356, 60, x + 366, -10);
       ctx.closePath();
       ctx.fill();
-      
-      // Hanging leaves
+
       ctx.beginPath();
-      ctx.arc(x + 360, 260, 15, 0, Math.PI * 2);
-      ctx.arc(x + 372, 210, 20, 0, Math.PI * 2);
-      ctx.arc(x + 348, 120, 18, 0, Math.PI * 2);
+      ctx.arc(x + 366, 170, 9, 0, Math.PI * 2);
+      ctx.arc(x + 372, 130, 12, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
   }
 
   drawInteractables(ctx, cam) {
-    const room = this.rooms[this.currentRoomIndex];
+    const room = this.currentRoom;
 
-    // 1. Draw Bench
+    // 1. Bench
     room.benches.forEach(bench => {
       const bx = bench.x - cam.x;
       const by = bench.y - cam.y;
-      
+
       ctx.save();
       ctx.fillStyle = '#222f3e';
       ctx.strokeStyle = '#cfd8dc';
@@ -404,15 +442,12 @@ export class Level {
       ctx.shadowBlur = 10;
       ctx.shadowColor = '#000';
 
-      // Bench Seat
       ctx.fillRect(bx, by + 12, bench.width, 10);
       ctx.strokeRect(bx, by + 12, bench.width, 10);
 
-      // Bench Legs
       ctx.fillRect(bx + 10, by + 22, 6, 8);
       ctx.fillRect(bx + bench.width - 16, by + 22, 6, 8);
 
-      // Backrest arches
       ctx.beginPath();
       ctx.arc(bx + 20, by + 12, 10, Math.PI, 0);
       ctx.arc(bx + bench.width - 20, by + 12, 10, Math.PI, 0);
@@ -423,7 +458,7 @@ export class Level {
       ctx.restore();
     });
 
-    // 2. Draw Lore Tablets
+    // 2. Lore Tablets
     room.tablets.forEach(tab => {
       const tx = tab.x - cam.x;
       const ty = tab.y - cam.y;
@@ -435,13 +470,11 @@ export class Level {
       ctx.shadowBlur = 12;
       ctx.shadowColor = 'rgba(255, 255, 255, 0.2)';
 
-      // Stone
       ctx.beginPath();
       ctx.roundRect(tx, ty, 30, 45, 4);
       ctx.fill();
       ctx.stroke();
 
-      // Ancient inscriptions
       ctx.strokeStyle = '#90a4ae';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -456,7 +489,7 @@ export class Level {
       ctx.restore();
     });
 
-    // 3. Draw Geo Rocks
+    // 3. Geo Rocks
     room.geoRocks.forEach(rock => {
       if (rock.isBroken) return;
       const rx = rock.x - cam.x;
@@ -466,8 +499,7 @@ export class Level {
       ctx.fillStyle = '#22313f';
       ctx.strokeStyle = '#0d131a';
       ctx.lineWidth = 2.5;
-      
-      // Jagged polygon shell
+
       ctx.beginPath();
       ctx.moveTo(rx + 15, ry);
       ctx.lineTo(rx + 35, ry + 8);
@@ -478,12 +510,11 @@ export class Level {
       ctx.fill();
       ctx.stroke();
 
-      // Pulsing gold crystals
       const crystalPulse = 8 + Math.sin(this.pulseTime * 4) * 4;
       ctx.fillStyle = '#f1c40f';
       ctx.shadowBlur = crystalPulse;
       ctx.shadowColor = '#f39c12';
-      
+
       ctx.beginPath();
       ctx.moveTo(rx + 12, ry + 15);
       ctx.lineTo(rx + 17, ry + 10);
@@ -503,53 +534,46 @@ export class Level {
       ctx.restore();
     });
 
-    // 4. Draw Well in Dirtmouth
-    if (this.currentRoomIndex === 0) {
-      const wx = 800 - cam.x;
-      const wy = 440 - cam.y;
+    // 4. The well in Dirtmouth
+    if (room.well) {
+      const wx = room.well.x - cam.x;
+      const wy = room.well.y - cam.y;
 
       ctx.save();
-      ctx.fillStyle = '#16202c';
-      ctx.fillRect(wx, wy, 80, 40);
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(wx, wy, 80, 40);
-      
-      ctx.fillStyle = '#030508';
-      ctx.fillRect(wx + 10, wy + 10, 60, 30);
+      const shaft = ctx.createLinearGradient(0, wy, 0, wy + 40);
+      shaft.addColorStop(0, 'rgba(2, 4, 8, 0.9)');
+      shaft.addColorStop(1, 'rgba(2, 4, 8, 1)');
+      ctx.fillStyle = shaft;
+      ctx.fillRect(wx, wy, room.well.width, 40);
+
+      const glow = ctx.createLinearGradient(0, wy - 70, 0, wy);
+      glow.addColorStop(0, 'rgba(93, 173, 226, 0)');
+      glow.addColorStop(1, 'rgba(93, 173, 226, 0.22)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(wx, wy - 70, room.well.width, 70);
       ctx.restore();
     }
 
-    // 5. Draw Bioluminescent plants growing in Forgotten Crossroads!
-    if (this.currentRoomIndex === 1) {
-      this.drawBioluminescentPlants(ctx, cam);
+    // 5. Bioluminescent plants
+    if (room.plants && room.plants.length) {
+      this.drawBioluminescentPlants(ctx, cam, room.plants);
     }
   }
 
-  drawBioluminescentPlants(ctx, cam) {
+  drawBioluminescentPlants(ctx, cam, plants) {
     const pulse = 0.5 + Math.sin(this.pulseTime * 2) * 0.35;
-    
-    // Plant locations (hardcoded for beauty)
-    const plantLocations = [
-      { x: 380, y: 550 },
-      { x: 670, y: 710 },
-      { x: 1300, y: 750 },
-      { x: 1720, y: 430 }
-    ];
 
-    plantLocations.forEach(p => {
+    plants.forEach(p => {
       const px = p.x - cam.x;
       const py = p.y - cam.y;
 
       ctx.save();
-      
-      // Outer light aura
+
       ctx.fillStyle = 'rgba(52, 152, 219, ' + (pulse * 0.15) + ')';
       ctx.beginPath();
       ctx.arc(px, py, 35, 0, Math.PI * 2);
       ctx.fill();
 
-      // Plant bulbs
       ctx.fillStyle = '#3498db';
       ctx.strokeStyle = '#2980b9';
       ctx.lineWidth = 1;
@@ -564,7 +588,6 @@ export class Level {
       ctx.fill();
       ctx.stroke();
 
-      // Glowing core orb
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.arc(px, py - 10, 3, 0, Math.PI * 2);
@@ -577,172 +600,176 @@ export class Level {
   /* --- Room Creators --- */
 
   createDirtmouthRoom() {
-    const grid = [];
+    const rows = 18;
     const cols = 30;
-    const rows = 18; // Taller room for better jump feel
+    const grid = makeGrid(rows, cols);
+    const floorTop = (rows - 1) * TS;
 
-    for (let r = 0; r < rows; r++) {
-      grid.push(new Array(cols).fill(0));
-    }
+    // Parkour platforms
+    fill(grid, 13, 6, 13, 9);
+    fill(grid, 11, 14, 11, 17);
+    fill(grid, 14, 21, 14, 24);
 
-    for (let c = 0; c < cols; c++) {
-      grid[0][c] = 1;        // Ceiling
-      grid[rows - 1][c] = 1; // Floor
-    }
-    for (let r = 0; r < rows; r++) {
-      grid[r][0] = 1;        // Left wall
-      grid[r][cols - 1] = 1; // Right wall
-    }
-
-    // Floating platforms at different heights for parkour
-    for (let c = 6; c <= 9; c++) grid[rows - 5][c] = 1;
-    for (let c = 14; c <= 17; c++) grid[rows - 7][c] = 1;
-    for (let c = 21; c <= 24; c++) grid[rows - 4][c] = 1;
-
-    // Well opening (gate to Crossroads)
+    // Well: opening in the floor framed by two rim stones
     grid[rows - 1][20] = 0;
     grid[rows - 1][21] = 0;
     grid[rows - 2][19] = 1;
     grid[rows - 2][22] = 1;
 
     return {
-      grid: grid,
+      name: 'DIRTMOUTH',
+      subtitle: 'The Fading Town',
+      seed: 11,
+      bgKey: 'dirtmouth',
       bgGradient: '#070a14',
+      accent: '#58b4e6',
+      ambient: 'rgba(8, 12, 26, 0.40)',
+      grid: grid,
+      well: { x: 20 * TS, y: floorTop, width: 2 * TS },
       benches: [
-        { x: 160, y: (rows - 2) * 40, width: 70, height: 22 }
+        { x: 160, y: floorTop - 30, width: 70, height: 22 }
       ],
       tablets: [
-        { x: 450, y: (rows - 2) * 40, text: "Welcome to Dirtmouth. Hold S near the bench to rest and recover. Jump down the well to face the Forgotten Crossroads. Controls: MOVE [A/D], JUMP [Space/C], ATTACK [Left Click/Z], DASH [Right Click/Shift], CAST SPELL [W then Left Click / Q], FOCUS HEAL [W - hold still]." }
+        {
+          x: 450,
+          y: floorTop - 45,
+          text: 'Welcome to Dirtmouth. Hold S on the bench to rest, heal and set your checkpoint. The well ahead leads down into the Forgotten Crossroads. MOVE [A/D], JUMP [Space], ATTACK [Z or Left Click], DASH [Shift or Right Click], SPELL [Q], FOCUS HEAL [hold F].'
+        }
       ],
-      geoRocks: [],
+      geoRocks: [
+        { x: 980, y: floorTop - 40, hp: 3, maxHp: 3, isBroken: false, value: 6 }
+      ],
       gates: [
-        { x: 800, y: (rows - 1) * 40 - 10, width: 80, height: 10, targetRoom: 1, spawnX: 300, spawnY: 200 }
+        { x: 20 * TS, y: floorTop - 20, width: 2 * TS, height: 40, targetRoom: 1, spawnX: 250, spawnY: 60 }
       ],
       enemies: []
     };
   }
 
   createCrossroadsRoom() {
+    const rows = 26;
     const cols = 50;
-    const rows = 26; // Taller room
-    const grid = [];
+    const grid = makeGrid(rows, cols);
+    const floorTop = (rows - 1) * TS;
 
-    for (let r = 0; r < rows; r++) {
-      grid.push(new Array(cols).fill(0));
-    }
+    // Left shaft up to Dirtmouth
+    fill(grid, 0, 6, 0, 9, 0);
+    fill(grid, 1, 5, 4, 5);
+    fill(grid, 1, 10, 4, 10);
+    fill(grid, 5, 7, 5, 9);
+    fill(grid, 8, 6, 8, 8);
+    fill(grid, 11, 7, 11, 9);
+    fill(grid, 14, 6, 14, 8);
 
-    for (let c = 0; c < cols; c++) {
-      grid[0][c] = 1;
-      grid[rows - 1][c] = 1;
-    }
-    for (let r = 0; r < rows; r++) {
-      grid[r][0] = 1;
-      grid[r][cols - 1] = 1;
-    }
+    // Main mid-room platform with a gap
+    fill(grid, 18, 0, 18, 21);
+    fill(grid, 18, 10, 18, 11, 0);
 
-    // Left alcove ceiling opening (goes back to Dirtmouth)
-    for (let c = 6; c <= 9; c++) grid[0][c] = 0;
-    for (let r = 1; r <= 4; r++) {
-      grid[r][5] = 1;
-      grid[r][10] = 1;
-    }
+    // Stepping stones
+    fill(grid, 21, 12, 21, 13);
+    fill(grid, 19, 16, 19, 18);
 
-    // Mid-room upper platform (higher up for interesting jumps)
-    for (let c = 0; c < 22; c++) grid[18][c] = 1;
-    grid[18][10] = 0;
-    grid[18][11] = 0;
+    // Spike field along the floor
+    fill(grid, rows - 2, 20, rows - 2, 30, 2);
 
-    // Raised platforms on the right mid section
-    grid[21][12] = 1;
-    grid[21][13] = 1;
-    grid[19][16] = 1;
-    grid[19][17] = 1;
-    grid[19][18] = 1;
+    // Floating platforms over the spikes
+    fill(grid, 18, 22, 18, 23);
+    fill(grid, 18, 27, 18, 28);
 
-    // Spike field at bottom right
-    for (let c = 20; c <= 30; c++) {
-      grid[rows - 2][c] = 2; // Spikes
-      grid[rows - 1][c] = 1;
-    }
+    // Climb to the upper galleries
+    fill(grid, 15, 24, 15, 26);
+    fill(grid, 12, 28, 12, 30);
+    fill(grid, 9, 32, 9, 34);
 
-    // Floating platform over spikes
-    grid[18][22] = 1;
-    grid[18][23] = 1;
-    grid[18][27] = 1;
-    grid[18][28] = 1;
+    // Wall divider with a doorway that reaches the floor
+    fill(grid, 10, 36, rows - 1, 36);
+    fill(grid, 19, 36, rows - 2, 36, 0);
 
-    // Vertical wall divider with door gap
-    for (let r = 10; r < rows; r++) grid[r][36] = 1;
-    grid[19][36] = 0;
-    grid[20][36] = 0;
-    grid[21][36] = 0;
-    grid[22][36] = 0;
+    // Upper gallery on the far side
+    fill(grid, 14, 37, 14, cols - 1);
 
-    // Right-side elevated area
-    for (let c = 37; c < cols; c++) grid[14][c] = 1;
+    // Doorway to the arena, cut through the right wall
+    fill(grid, 22, cols - 1, rows - 2, cols - 1, 0);
 
     return {
-      grid: grid,
+      name: 'FORGOTTEN CROSSROADS',
+      subtitle: 'Where the old kingdom sleeps',
+      seed: 23,
+      bgKey: 'cavern',
       bgGradient: '#04070f',
+      accent: '#1abc9c',
+      ambient: 'rgba(4, 8, 18, 0.60)',
+      grid: grid,
+      plants: [
+        { x: 380, y: 18 * TS - 2 },
+        { x: 700, y: floorTop - 2 },
+        { x: 1320, y: floorTop - 2 },
+        { x: 1720, y: 14 * TS - 2 }
+      ],
       benches: [
-        { x: 720, y: (rows - 2) * 40, width: 70, height: 22 }
+        { x: 720, y: floorTop - 30, width: 70, height: 22 }
       ],
       tablets: [
-        { x: 280, y: 17 * 40, text: "Be careful of spikes below! Attack DOWN in mid-air (Pogoing) off spikes or enemies to bounce. Cast VENGEFUL SPIRIT [Q or W+Attack] to shoot a magic projectile. DESOLATE DIVE [W+Down+Attack in air] slams downward!" },
-        { x: 1550, y: 13 * 40, text: "Ahead lies the Arena of the False Knight. Defeat him to unlock the door." }
+        {
+          x: 280,
+          y: 18 * TS - 45,
+          text: 'Mind the spikes below. Slash DOWN in mid-air to pogo off enemies and spikes. VENGEFUL SPIRIT [Q] fires a piercing spirit, HOWLING WRAITHS [Q while holding W] screams upward, and DESOLATE DIVE [Q while holding S in the air] slams down hard.'
+        },
+        {
+          x: 1260,
+          y: floorTop - 45,
+          text: 'Beyond this door waits the False Knight. The arena seals itself once the fight begins, so rest at the bench before you enter.'
+        }
       ],
       geoRocks: [
-        { x: 200, y: 17 * 40, hp: 3, maxHp: 3, isBroken: false, value: 8 },
-        { x: 1100, y: (rows - 2) * 40, hp: 3, maxHp: 3, isBroken: false, value: 12 },
-        { x: 1800, y: 13 * 40, hp: 3, maxHp: 3, isBroken: false, value: 15 }
+        { x: 200, y: 18 * TS - 40, hp: 3, maxHp: 3, isBroken: false, value: 8 },
+        { x: 620, y: floorTop - 40, hp: 3, maxHp: 3, isBroken: false, value: 12 },
+        { x: 1800, y: 14 * TS - 40, hp: 3, maxHp: 3, isBroken: false, value: 15 }
       ],
       gates: [
-        { x: 240, y: 0, width: 160, height: 10, targetRoom: 0, spawnX: 820, spawnY: (18 - 2) * 40 - 50 },
-        { x: 1960, y: 19 * 40, width: 40, height: 260, targetRoom: 2, spawnX: 100, spawnY: 400 }
+        { x: 6 * TS, y: -40, width: 4 * TS, height: 80, targetRoom: 0, spawnX: 700, spawnY: 638 },
+        { x: (cols - 1) * TS, y: 22 * TS, width: TS, height: 3 * TS, targetRoom: 2, spawnX: 70, spawnY: 638, lockable: true }
       ],
       enemies: [
-        { type: 'crawlid', x: 500, y: 17 * 40 - 30 },
-        { type: 'crawlid', x: 1200, y: (rows - 2) * 40 - 30 },
-        { type: 'vengefly', x: 950, y: 14 * 40 },
-        { type: 'vengefly', x: 1500, y: 16 * 40 }
+        { type: 'crawlid', x: 500, y: 18 * TS - 24 },
+        { type: 'crawlid', x: 1380, y: floorTop - 24 },
+        { type: 'vengefly', x: 950, y: 520 },
+        { type: 'vengefly', x: 1380, y: 560 }
       ]
     };
   }
 
   createBossArenaRoom() {
+    const rows = 18;
     const cols = 30;
-    const rows = 18; // Tall boss room
-    const grid = [];
-
-    for (let r = 0; r < rows; r++) {
-      grid.push(new Array(cols).fill(0));
-    }
-
-    for (let c = 0; c < cols; c++) {
-      grid[0][c] = 1;
-      grid[rows - 1][c] = 1;
-    }
-    for (let r = 0; r < rows; r++) {
-      grid[r][0] = 1;
-      grid[r][cols - 1] = 1;
-    }
+    const grid = makeGrid(rows, cols);
+    const floorTop = (rows - 1) * TS;
 
     // Raised platforms for the boss fight
-    for (let c = 5; c <= 9; c++) grid[rows - 5][c] = 1;
-    for (let c = 20; c <= 24; c++) grid[rows - 5][c] = 1;
-    for (let c = 12; c <= 17; c++) grid[rows - 8][c] = 1;
+    fill(grid, 13, 5, 13, 9);
+    fill(grid, 13, 20, 13, 24);
+    fill(grid, 10, 12, 10, 17);
+
+    // Doorway back to the Crossroads, cut through the left wall
+    fill(grid, 14, 0, rows - 2, 0, 0);
 
     return {
-      grid: grid,
+      name: 'ARENA OF THE FALSE KNIGHT',
+      subtitle: 'Warden of the ruined hall',
+      seed: 37,
+      bgKey: 'cavern',
       bgGradient: '#020408',
+      accent: '#e67e22',
+      ambient: 'rgba(12, 6, 4, 0.52)',
+      grid: grid,
       benches: [],
       tablets: [],
       geoRocks: [],
       gates: [
-        { x: 0, y: (rows - 6) * 40, width: 40, height: 200, targetRoom: 1, spawnX: 1900, spawnY: (26 - 2) * 40 - 60 }
+        { x: 0, y: 14 * TS, width: TS, height: 3 * TS, targetRoom: 1, spawnX: 1900, spawnY: 958, lockable: true }
       ],
       enemies: [
-        { type: 'boss', x: 600, y: (rows - 4) * 40 }
+        { type: 'boss', x: 600, y: floorTop - 110 }
       ]
     };
   }

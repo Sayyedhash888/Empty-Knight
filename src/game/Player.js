@@ -99,6 +99,13 @@ export class Player {
     this.isSitting = false;
     this.benchRef = null;
 
+    // Last safe footing, used to recover from spikes without leaving the room
+    this.lastSafeX = x;
+    this.lastSafeY = y;
+
+    // Brief loss of control after taking a hit
+    this.hurtLockTimer = 0;
+
     // Visual breathing animation timer
     this.animTime = 0;
   }
@@ -124,6 +131,7 @@ export class Player {
     if (this.dashCooldownTimer > 0) this.dashCooldownTimer -= deltaTime;
     if (this.wallJumpLockTimer > 0) this.wallJumpLockTimer -= deltaTime;
     if (this.recoilTimer > 0) this.recoilTimer -= deltaTime;
+    if (this.hurtLockTimer > 0) this.hurtLockTimer -= deltaTime;
     if (this.coyoteTimer > 0) this.coyoteTimer -= deltaTime;
     if (this.jumpBufferTimer > 0) this.jumpBufferTimer -= deltaTime;
 
@@ -137,12 +145,6 @@ export class Player {
     if (this.isSitting) {
       this.vx = 0;
       this.vy = 0;
-      
-      // Auto heal slowly on bench
-      if (this.health < this.maxHealth && Math.sin(this.animTime * 5) > 0.98) {
-        this.health = this.maxHealth;
-        particles.spawnHealingAura(this);
-      }
 
       // Stand up if moving or jumping
       if (input.isDown('left') || input.isDown('right') || input.wasPressed('jump')) {
@@ -157,14 +159,12 @@ export class Player {
     if (this.touchingSpikes && !this.godModeActive && this.invincibilityTimer <= 0) {
       this.takeDamage(1, sound, particles, camera);
       if (!this.isDead) {
-        // Respawn at last safe bench/ground coordinates
-        this.respawnAtLastSafe(level, particles);
+        this.respawnAtLastSafe(particles);
       }
-      return;
     }
 
-    // 4. Focus (Healing) Logic (cancel if pressing movement keys)
-    if (input.isDown('focus') && this.onGround && Math.abs(this.vx) < 10 && this.invincibilityTimer <= 0 && !input.isDown('left') && !input.isDown('right')) {
+    // 4. Focus (Healing) Logic (cancel if pressing movement keys or attacking)
+    if (input.isDown('focus') && this.onGround && Math.abs(this.vx) < 10 && this.invincibilityTimer <= 0 && this.hurtLockTimer <= 0 && !input.wasPressed('attack') && !input.isDown('left') && !input.isDown('right')) {
       if (this.soul >= 33 && this.health < this.maxHealth) {
         this.isFocusing = true;
         this.focusTimer += deltaTime;
@@ -214,7 +214,7 @@ export class Player {
     }
 
     // 5. Dash Mechanics
-    if (input.wasPressed('dash') && this.dashCooldownTimer <= 0 && this.hasDash && !this.isDashing) {
+    if (input.wasPressed('dash') && this.dashCooldownTimer <= 0 && this.hasDash && !this.isDashing && this.hurtLockTimer <= 0) {
       this.isDashing = true;
       this.dashTimer = this.dashDuration;
       this.dashCooldownTimer = this.dashCooldownTime;
@@ -251,7 +251,10 @@ export class Player {
 
     // 6. Running / Horizontal Movement
     const isLunging = this.attackCooldownTimer > this.attackCooldown - 0.12; // 120ms attack lunge horizontal lock
-    if (this.recoilTimer <= 0 && !isLunging) { // Lock controls slightly during recoil
+    if (this.hurtLockTimer > 0) {
+      // Knockback bleeds off; the knight cannot steer until the stagger ends
+      this.vx *= Math.pow(0.0015, deltaTime);
+    } else if (this.recoilTimer <= 0 && !isLunging) { // Lock controls slightly during recoil
       let moveDir = 0;
       if (this.wallJumpLockTimer <= 0) {
         if (input.isDown('left')) {
@@ -334,7 +337,7 @@ export class Player {
       this.jumpBufferTimer = this.jumpBufferDuration;
     }
 
-    if (this.jumpBufferTimer > 0) {
+    if (this.jumpBufferTimer > 0 && this.hurtLockTimer <= 0) {
       if (this.onGround || this.coyoteTimer > 0) {
         // Normal Jump (from ground or coyote time window)
         this.vy = this.jumpForce;
@@ -409,11 +412,17 @@ export class Player {
         this.respawnRoom = level.currentRoomIndex;
         sound.playBenchSit();
         particles.spawnHealingAura(this);
+        if (this.onRest) this.onRest();
       }
     }
 
     // Apply physics engine collision resolver
     Physics.checkCollisions(this, level, deltaTime);
+
+    if (this.onGround && !this.touchingSpikes) {
+      this.lastSafeX = this.x;
+      this.lastSafeY = this.y;
+    }
   }
 
   attack(input, particles, sound, camera, level) {
@@ -547,16 +556,17 @@ export class Player {
     }
   }
 
-  takeDamage(amount, sound, particles, camera) {
+  takeDamage(amount, sound, particles, camera, fromX = null) {
     if (this.godModeActive || this.invincibilityTimer > 0 || this.isDead) return;
 
     this.health = Math.max(0, this.health - amount);
     this.invincibilityTimer = this.invincibilityDuration;
     this.hurtTimer = 0.25;
-    
+    this.hurtLockTimer = 0.18;
+
     sound.playHurt();
     camera.shake(12, 300);
-    
+
     // Slash sparks on player
     particles.spawnHitSparks(this.x + this.width/2, this.y + this.height/2, Math.random() * Math.PI * 2, 10);
 
@@ -566,7 +576,19 @@ export class Player {
 
     if (this.health <= 0) {
       this.isDead = true;
-      // Triggers game over screen fade
+      this.vx = 0;
+      this.vy = 0;
+      return;
+    }
+
+    // Knock the knight away from whatever hit it
+    if (fromX !== null) {
+      const dir = this.x + this.width / 2 >= fromX ? 1 : -1;
+      this.isDashing = false;
+      this.dashTimer = 0;
+      this.vx = dir * 260;
+      this.vy = -280;
+      this.onGround = false;
     }
   }
 
@@ -588,26 +610,40 @@ export class Player {
     this.soul = Math.min(this.maxSoul, this.soul + amount);
   }
 
-  respawnAtLastSafe(level, particles) {
-    // Soft teleport back to safe ground or last bench
+  respawnAtLastSafe(particles) {
+    // Soft teleport back to the last safe patch of ground (spike recovery)
     this.vx = 0;
     this.vy = 0;
-    this.x = this.respawnX;
-    this.y = this.respawnY;
-    
-    // Spawn some puff particles on safe placement
+    this.isDashing = false;
+    this.dashTimer = 0;
+    this.isFocusing = false;
+    this.stopFocusSound();
+    this.x = this.lastSafeX;
+    this.y = this.lastSafeY;
+    this.invincibilityTimer = Math.max(this.invincibilityTimer, 0.9);
+
     particles.spawnLandDust(this.x + this.width / 2, this.y + this.height, 5);
   }
 
-  respawnFull(level) {
+  respawnFull() {
     this.isDead = false;
     this.health = this.maxHealth;
     this.soul = 0;
     this.vx = 0;
     this.vy = 0;
+    this.isDashing = false;
+    this.dashTimer = 0;
+    this.isWallClinging = false;
+    this.isFocusing = false;
+    this.stopFocusSound();
+    this.hurtTimer = 0;
+    this.hurtLockTimer = 0;
+    this.invincibilityTimer = 0;
     this.x = this.respawnX;
     this.y = this.respawnY;
-    this.isSitting = true; // Wake up sitting on the bench!
+    this.lastSafeX = this.respawnX;
+    this.lastSafeY = this.respawnY;
+    this.isSitting = true;
   }
 
   draw(ctx, camera, game) {

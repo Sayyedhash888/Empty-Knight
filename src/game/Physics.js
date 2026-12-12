@@ -1,83 +1,135 @@
+const MAX_STEP = 8;      // px per sub-step, keeps fast bodies from tunnelling through 40px tiles
+const MAX_SUBSTEPS = 8;
+const SPIKE_INSET_X = 7;
+const SPIKE_INSET_TOP = 12;
+
 export class Physics {
   static checkCollisions(entity, level, deltaTime) {
-    // Reset collision states
     entity.onGround = false;
     entity.onWallLeft = false;
     entity.onWallRight = false;
     entity.touchingSpikes = false;
 
-    const tileSize = level.tileSize;
+    const travel = Math.max(Math.abs(entity.vx), Math.abs(entity.vy)) * deltaTime;
+    const steps = Math.max(1, Math.min(MAX_SUBSTEPS, Math.ceil(travel / MAX_STEP)));
+    const stepDt = deltaTime / steps;
 
-    // --- 1. X Axis Collision ---
-    entity.x += entity.vx * deltaTime;
-    
-    // Check bounding box overlaps
-    let bounds = this.getEntityTileBounds(entity, level);
-    
-    for (let r = bounds.minRow; r <= bounds.maxRow; r++) {
-      for (let c = bounds.minCol; c <= bounds.maxCol; c++) {
-        const tile = level.getTile(r, c);
-        
-        if (tile === 1) { // Solid block
-          // Resolve overlap
-          if (entity.vx > 0) { // Moving right
-            const tileLeft = c * tileSize;
-            if (entity.x + entity.width > tileLeft) {
-              entity.x = tileLeft - entity.width;
-              entity.vx = 0;
-              entity.onWallRight = true;
-            }
-          } else if (entity.vx < 0) { // Moving left
-            const tileRight = (c + 1) * tileSize;
-            if (entity.x < tileRight) {
-              entity.x = tileRight;
-              entity.vx = 0;
-              entity.onWallLeft = true;
-            }
-          }
-        } else if (tile === 2) { // Spikes
-          if (this.isOverlapping(entity, c * tileSize, r * tileSize, tileSize, tileSize)) {
-            entity.touchingSpikes = true;
-          }
+    for (let i = 0; i < steps; i++) {
+      this.moveX(entity, level, stepDt);
+      this.moveY(entity, level, stepDt);
+    }
+
+    this.probeSurfaces(entity, level);
+    this.checkHazards(entity, level);
+    this.clampToMap(entity, level);
+  }
+
+  static moveX(entity, level, dt) {
+    const dx = entity.vx * dt;
+    if (dx === 0) return;
+
+    entity.x += dx;
+    const ts = level.tileSize;
+
+    // The leading edge is tested exactly; the trailing edge keeps a small buffer so a
+    // body flush against the floor or ceiling never snags on it.
+    const minCol = Math.max(0, Math.floor((entity.x + (dx > 0 ? 0.5 : 0)) / ts));
+    const maxCol = Math.min(level.cols - 1, Math.floor((entity.x + entity.width - (dx > 0 ? 0 : 0.5)) / ts));
+    const minRow = Math.max(0, Math.floor((entity.y + 0.5) / ts));
+    const maxRow = Math.min(level.rows - 1, Math.floor((entity.y + entity.height - 0.5) / ts));
+
+    let blocked = false;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        if (level.getTile(r, c) !== 1) continue;
+        if (dx > 0) {
+          entity.x = Math.min(entity.x, c * ts - entity.width);
+          entity.onWallRight = true;
+        } else {
+          entity.x = Math.max(entity.x, (c + 1) * ts);
+          entity.onWallLeft = true;
         }
+        blocked = true;
       }
     }
 
-    // --- 2. Y Axis Collision ---
-    entity.y += entity.vy * deltaTime;
-    bounds = this.getEntityTileBounds(entity, level);
+    if (blocked) entity.vx = 0;
+  }
 
-    for (let r = bounds.minRow; r <= bounds.maxRow; r++) {
-      for (let c = bounds.minCol; c <= bounds.maxCol; c++) {
-        const tile = level.getTile(r, c);
+  static moveY(entity, level, dt) {
+    const dy = entity.vy * dt;
+    if (dy === 0) return;
 
-        if (tile === 1) { // Solid block
-          // Resolve overlap
-          if (entity.vy > 0) { // Falling down
-            const tileTop = r * tileSize;
-            if (entity.y + entity.height > tileTop) {
-              entity.y = tileTop - entity.height;
-              entity.vy = 0;
-              entity.onGround = true;
-            }
-          } else if (entity.vy < 0) { // Moving up
-            const tileBottom = (r + 1) * tileSize;
-            if (entity.y < tileBottom) {
-              entity.y = tileBottom;
-              entity.vy = 0;
-            }
-          }
-        } else if (tile === 2) { // Spikes
-          if (this.isOverlapping(entity, c * tileSize, r * tileSize, tileSize, tileSize)) {
-            entity.touchingSpikes = true;
-          }
+    entity.y += dy;
+    const ts = level.tileSize;
+
+    const minRow = Math.max(0, Math.floor((entity.y + (dy > 0 ? 0.5 : 0)) / ts));
+    const maxRow = Math.min(level.rows - 1, Math.floor((entity.y + entity.height - (dy > 0 ? 0 : 0.5)) / ts));
+    const minCol = Math.max(0, Math.floor((entity.x + 0.5) / ts));
+    const maxCol = Math.min(level.cols - 1, Math.floor((entity.x + entity.width - 0.5) / ts));
+
+    let blocked = false;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        if (level.getTile(r, c) !== 1) continue;
+        if (dy > 0) {
+          entity.y = Math.min(entity.y, r * ts - entity.height);
+          entity.onGround = true;
+        } else {
+          entity.y = Math.max(entity.y, (r + 1) * ts);
         }
+        blocked = true;
       }
     }
 
-    // Level map boundary enforcement
-    const mapWidth = level.cols * tileSize;
-    const mapHeight = level.rows * tileSize;
+    if (blocked) entity.vy = 0;
+  }
+
+  // Contact probes so wall cling and ground state do not depend on this frame's velocity
+  static probeSurfaces(entity, level) {
+    const ts = level.tileSize;
+    const left = entity.x + 0.5;
+    const right = entity.x + entity.width - 0.5;
+    const mid = (left + right) / 2;
+
+    if (entity.vy >= 0) {
+      const groundRow = Math.floor((entity.y + entity.height + 1) / ts);
+      if (this.solidAt(level, groundRow, left) || this.solidAt(level, groundRow, right) || this.solidAt(level, groundRow, mid)) {
+        entity.onGround = true;
+      }
+    }
+
+    const upperRow = Math.floor((entity.y + entity.height * 0.25) / ts);
+    const lowerRow = Math.floor((entity.y + entity.height * 0.75) / ts);
+
+    if (this.solidAt(level, upperRow, entity.x - 1) || this.solidAt(level, lowerRow, entity.x - 1)) {
+      entity.onWallLeft = true;
+    }
+    if (this.solidAt(level, upperRow, entity.x + entity.width + 1) || this.solidAt(level, lowerRow, entity.x + entity.width + 1)) {
+      entity.onWallRight = true;
+    }
+  }
+
+  static checkHazards(entity, level) {
+    const ts = level.tileSize;
+    const bounds = this.getEntityTileBounds(entity, level);
+
+    for (let r = bounds.minRow; r <= bounds.maxRow; r++) {
+      for (let c = bounds.minCol; c <= bounds.maxCol; c++) {
+        if (level.getTile(r, c) !== 2) continue;
+        if (this.isOverlapping(entity, c * ts + SPIKE_INSET_X, r * ts + SPIKE_INSET_TOP, ts - SPIKE_INSET_X * 2, ts - SPIKE_INSET_TOP)) {
+          entity.touchingSpikes = true;
+        }
+      }
+    }
+  }
+
+  static clampToMap(entity, level) {
+    const ts = level.tileSize;
+    const mapWidth = level.cols * ts;
+    const mapHeight = level.rows * ts;
 
     if (entity.x < 0) {
       entity.x = 0;
@@ -89,24 +141,26 @@ export class Physics {
       entity.onWallRight = true;
     }
 
-    // Bottom pit death fallback (if no solids)
     if (entity.y + entity.height > mapHeight) {
       entity.y = mapHeight - entity.height;
       entity.vy = 0;
       entity.onGround = true;
-      // Trigger out of bounds spikes damage
       entity.touchingSpikes = true;
     }
+  }
+
+  static solidAt(level, row, x) {
+    return level.getTile(row, Math.floor(x / level.tileSize)) === 1;
   }
 
   // Get tile coordinate range covered by entity
   static getEntityTileBounds(entity, level) {
     const tileSize = level.tileSize;
     const buffer = 0.5; // Avoid floating point rounding issues
-    
+
     const minCol = Math.max(0, Math.floor((entity.x + buffer) / tileSize));
     const maxCol = Math.min(level.cols - 1, Math.floor((entity.x + entity.width - buffer) / tileSize));
-    
+
     const minRow = Math.max(0, Math.floor((entity.y + buffer) / tileSize));
     const maxRow = Math.min(level.rows - 1, Math.floor((entity.y + entity.height - buffer) / tileSize));
 

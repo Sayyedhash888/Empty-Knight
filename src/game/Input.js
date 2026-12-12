@@ -1,7 +1,10 @@
 export class Input {
   constructor() {
     this.keys = {};
-    this.prevKeys = {};
+    // Edge latches: filled by the event handlers and cleared once per frame, so a tap that
+    // starts and ends between two frames is still seen.
+    this.pressed = {};
+    this.released = {};
 
     this.keyMap = {
       // Directions (WASD movement)
@@ -9,17 +12,17 @@ export class Input {
       right: ['ArrowRight', 'KeyD'],
       up: ['ArrowUp', 'KeyW'],      // W is look up
       down: ['ArrowDown', 'KeyS'],
-      
+
       // Actions
       jump: ['Space', 'KeyC'],
       dash: ['ShiftLeft', 'ShiftRight', 'KeyX', 'MouseRight'],
       attack: ['KeyZ', 'KeyJ', 'MouseLeft'],
-      focus: ['KeyF', 'KeyE'],      // E / F is focus heal
+      focus: ['KeyF'],             // Hold still to channel soul into a mask
       spellCast: ['KeyQ'],          // Q = quick cast Vengeful Spirit
-      
+
       // System
       pause: ['Escape', 'Enter'],
-      interact: ['Space', 'KeyS']
+      interact: ['KeyE']            // Read tablets / close dialogue
     };
 
     this.cheatBuffer = "";
@@ -35,12 +38,23 @@ export class Input {
     window.addEventListener('contextmenu', (e) => e.preventDefault()); // Disable context menu
   }
 
+  setKey(code, isDown) {
+    if (isDown) {
+      if (!this.keys[code]) this.pressed[code] = true;
+      this.keys[code] = true;
+    } else {
+      if (this.keys[code]) this.released[code] = true;
+      this.keys[code] = false;
+    }
+  }
+
   handleKeyDown(e) {
     const keysToPrevent = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
-    if (keysToPrevent.includes(e.key)) {
+    if (keysToPrevent.includes(e.code)) {
       e.preventDefault();
     }
-    this.keys[e.code] = true;
+    if (e.repeat) return;
+    this.setKey(e.code, true);
 
     // Process secret cheat code "godmod"
     if (e.key && e.key.length === 1) {
@@ -55,29 +69,32 @@ export class Input {
   }
 
   handleKeyUp(e) {
-    this.keys[e.code] = false;
+    this.setKey(e.code, false);
   }
 
   handleMouseDown(e) {
+    // Clicks on menus and buttons must not swing the nail
+    if (e.target && e.target.closest && e.target.closest('button, .menu-screen, .dialogue-box')) return;
+
     if (e.button === 0) {
-      this.keys['MouseLeft'] = true;
+      this.setKey('MouseLeft', true);
     } else if (e.button === 2) {
-      this.keys['MouseRight'] = true;
+      this.setKey('MouseRight', true);
       e.preventDefault();
     }
   }
 
   handleMouseUp(e) {
     if (e.button === 0) {
-      this.keys['MouseLeft'] = false;
+      this.setKey('MouseLeft', false);
     } else if (e.button === 2) {
-      this.keys['MouseRight'] = false;
+      this.setKey('MouseRight', false);
     }
   }
 
   update() {
-    // Save state of previous frame
-    this.prevKeys = { ...this.keys };
+    this.pressed = {};
+    this.released = {};
   }
 
   isDown(action) {
@@ -89,18 +106,19 @@ export class Input {
   wasPressed(action) {
     const codes = this.keyMap[action];
     if (!codes) return false;
-    return codes.some(code => this.keys[code] && !this.prevKeys[code]);
+    return codes.some(code => this.pressed[code]);
   }
 
   wasReleased(action) {
     const codes = this.keyMap[action];
     if (!codes) return false;
-    return codes.some(code => !this.keys[code] && this.prevKeys[code]);
+    return codes.some(code => this.released[code]);
   }
 
   reset() {
     this.keys = {};
-    this.prevKeys = {};
+    this.pressed = {};
+    this.released = {};
   }
 }
 export default Input;

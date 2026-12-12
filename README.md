@@ -1,60 +1,106 @@
 # Empty Knight
 
-A high-fidelity, atmospheric 2D action-adventure platformer clone of *Hollow Knight* built using **HTML5 Canvas**, **Vanilla Javascript**, and **Vite**. Features custom hand-drawn gothic backgrounds, character sprites, advanced platforming physics, and a modular spell system.
+A high-fidelity, atmospheric 2D action-adventure platformer inspired by *Hollow Knight*, built with **HTML5 Canvas**, **vanilla JavaScript (ES modules)**, and **Vite**. No game engine, no runtime dependencies.
 
 ---
 
 ## 🎮 Controls
 
-| Action | Keyboard Binds | Mouse Binds |
+| Action | Keyboard | Mouse |
 | --- | --- | --- |
-| **Walk Left / Right** | `A` / `D` or `←` / `→` | - |
-| **Look Up** | `W` or `↑` | - |
-| **Look Down / Sit** | `S` or `↓` | - |
-| **Jump / Double Jump** | `Space` or `C` | - |
+| **Walk Left / Right** | `A` / `D` or `←` / `→` | – |
+| **Aim Up** | `W` or `↑` | – |
+| **Aim Down / Rest on Bench** | `S` or `↓` | – |
+| **Jump / Wall Jump / Double Jump** | `Space` or `C` | – |
 | **Dash (Mothwing Cloak)** | `Shift` or `X` | `Right Click` |
-| **Attack (Nail Slash)** | `Z` or `J` | `Left Click` |
-| **Focus / Heal** | `E` or `F` (Hold still) | - |
-| **Quick Cast Spell** | `Q` | - |
-| **Pause Menu** | `Enter` or `Esc` | - |
+| **Nail Slash** | `Z` or `J` | `Left Click` |
+| **Cast Spell** | `Q` | – |
+| **Focus / Heal** (hold while standing still) | `F` | – |
+| **Read Lore Tablets / Close Dialogue** | `E` or `Space` | – |
+| **Pause** | `Esc` or `Enter` | – |
+| **Mute** | Mute button (top-right) | Click |
 
 ---
 
 ## ✨ Spells
 
-Spells consume **33 Soul** (gain Soul by hitting enemies with your Nail):
+Spells cost **33 Soul**. You gain Soul by striking enemies with the Nail.
 
-1. **Vengeful Spirit** (Horizontal): Press `Q` (or `W + Attack`) to shoot a high-speed glowing blue skull projectile.
-2. **Desolate Dive** (Downward Slam): Press `Q` (or `W + Attack`) in mid-air while holding `S` or `Down` to slam down rapidly, creating a wide cyan shockwave burst on landing.
-3. **Howling Wraiths** (Upward Scream): Press `Q` (or `W + Attack`) while holding `W` or `Up` to release an upward cone of violet spirit energy.
+| Spell | How to cast | Effect |
+| --- | --- | --- |
+| **Vengeful Spirit** | `Q` | High-speed horizontal spirit projectile. |
+| **Desolate Dive** | `Q` while airborne and holding `S` / `↓` | Rapid downward slam with a shockwave on landing. |
+| **Howling Wraiths** | `Q` while holding `W` / `↑` | Upward burst of spirit energy. |
+
+**Focus** (`F`, hold still) channels Soul to restore one mask for 33 Soul.
+
+---
+
+## 🗺️ The Journey
+
+1. **Dirtmouth** — the fading town. Rest on the bench to heal and set your checkpoint, read the lore tablet, then drop down the well.
+2. **Forgotten Crossroads** — a sprawling cavern patrolled by Crawlids and Vengeflies, with spike traps, geo rocks, and wall-jump shafts.
+3. **False Knight's Arena** — the boss sleeps until you approach. At half health he enrages: faster movement, leaping slams, and twin shockwaves. Defeat him to claim the **Monarch Wings** (double jump).
+
+Progress is saved to `localStorage` whenever you rest at a bench. The main menu offers **Continue**, **New Game**, and a two-step **Erase Save** confirmation.
+
+---
+
+## ⚙️ Mechanics
+
+- Sub-stepped AABB tile collision (no tunnelling at any speed), coyote time, jump buffering, variable jump height
+- Wall cling and wall jump, dash with landing refresh, pogo recoil off enemies
+- Spike traps return you to the last safe ground rather than killing you
+- Hurt knockback lock, invulnerability frames, hit-freeze and screen shake
+- Per-room lighting: ambient tint, light carving, vignette, and drifting spore particles
+- Pre-rendered tile layers, parallax backgrounds, dt-independent camera smoothing with look-ahead
+- Room transitions with fade, area title cards, and contextual interaction prompts
+- Procedural Web Audio sound effects and ambient music (no audio files)
 
 ---
 
 ## ⚡ Secret Cheat Code
 
-Type **`godmod`** sequentially on your keyboard during gameplay to toggle **God Mode**:
-- **Infinite Health**: Full invulnerability to enemies.
-- **Spike Trap Immunity**: Walk, run, or stand directly on nail traps without getting hurt or teleported.
-- **Unlimited Soul**: Full soul vessel for infinite spell casting.
-- **5x Nail Damage**: Attack power boosted from `1` to `5`.
+Type **`godmod`** during gameplay to toggle **God Mode**:
+
+- Invulnerability to enemies and spike traps
+- Unlimited Soul
+- 5× Nail damage
 
 ---
 
 ## 🛠️ Setup & Development
 
-### 1. Install Dependencies
 ```bash
-npm install
+npm install     # install Vite
+npm run dev     # dev server at http://localhost:3000
+npm run build   # production bundle in dist/
+npm run preview # serve the production bundle
+npm test        # headless smoke test (no browser needed)
 ```
 
-### 2. Start Local Development Server
-```bash
-npm run dev
-```
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+`npm test` runs `tests/smoke.mjs`, a dependency-free Node script that exercises level geometry, collision physics, player movement, enemy AI, particles, and save/load. It stubs the DOM and `localStorage`, so it works in plain Node.
 
-### 3. Build for Production
-```bash
-npm run build
+---
+
+## 📁 Project Structure
+
 ```
-Production assets will be generated in the `dist/` directory.
+index.html            markup, menus, controls reference
+src/main.js           entry point
+src/style.css         menu and page styling
+src/game/
+  Game.js             main loop, room loading, combat resolution, state machine
+  Level.js            room definitions (tiles, gates, interactables, enemies)
+  Physics.js          tile collision, hazards, map clamping
+  Player.js           movement, abilities, damage, spells
+  Enemies.js          Crawlid, Vengefly, False Knight
+  Particles.js        particles, spores, spell effects
+  Camera.js           follow, look-ahead, shake
+  Input.js            keyboard/mouse mapping with per-frame edge latching
+  UI.js               HUD, menus, prompts, area titles
+  Sound.js            procedural Web Audio SFX and ambience
+  Save.js             localStorage persistence
+public/assets/        background and sprite art
+tests/smoke.mjs       headless smoke test
+```

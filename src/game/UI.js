@@ -1,3 +1,8 @@
+import { SaveData } from './Save.js';
+
+const VIEW_W = 960;
+const VIEW_H = 540;
+
 export class UI {
   constructor(game) {
     this.game = game;
@@ -9,8 +14,9 @@ export class UI {
     this.pauseMenu = document.getElementById('pauseMenu');
     this.dialogueBox = document.getElementById('dialogueBox');
     this.dialogueText = document.getElementById('dialogueText');
-    
+
     this.btnStart = document.getElementById('btnStart');
+    this.btnContinue = document.getElementById('btnContinue');
     this.btnControls = document.getElementById('btnControls');
     this.btnControlsBack = document.getElementById('btnControlsBack');
     this.btnRespawn = document.getElementById('btnRespawn');
@@ -19,14 +25,39 @@ export class UI {
     this.btnMute = document.getElementById('btnMute');
     this.speakerPath = document.getElementById('speakerPath');
 
+    this.confirmNewGame = false;
+    this.confirmTimer = null;
+
     this.bindEvents();
+    this.updateMuteIcon(this.game.sound.muted);
   }
 
   bindEvents() {
     this.btnStart.addEventListener('click', () => {
+      // Starting over wipes the save, so ask twice when one exists
+      if (SaveData.exists() && !this.confirmNewGame) {
+        this.confirmNewGame = true;
+        this.btnStart.textContent = 'ERASE SAVE? CLICK AGAIN';
+        clearTimeout(this.confirmTimer);
+        this.confirmTimer = setTimeout(() => {
+          this.confirmNewGame = false;
+          this.refreshMenu();
+        }, 3500);
+        return;
+      }
+
+      this.confirmNewGame = false;
+      clearTimeout(this.confirmTimer);
       this.game.sound.init(); // Init audio context on interaction
       this.game.startNewGame();
     });
+
+    if (this.btnContinue) {
+      this.btnContinue.addEventListener('click', () => {
+        this.game.sound.init();
+        this.game.continueGame();
+      });
+    }
 
     this.btnControls.addEventListener('click', () => {
       this.showScreen('controlsMenu');
@@ -45,8 +76,7 @@ export class UI {
     });
 
     this.btnQuit.addEventListener('click', () => {
-      this.showScreen('mainMenu');
-      this.game.state = 'MENU';
+      this.game.quitToMenu();
     });
 
     this.btnMute.addEventListener('click', () => {
@@ -54,6 +84,13 @@ export class UI {
       const isMuted = this.game.sound.toggleMute();
       this.updateMuteIcon(isMuted);
     });
+  }
+
+  // Menu reflects whether a save is waiting to be continued
+  refreshMenu() {
+    const hasSave = SaveData.exists();
+    if (this.btnContinue) this.btnContinue.classList.toggle('hidden', !hasSave);
+    this.btnStart.textContent = hasSave ? 'NEW GAME' : 'ENTER HALLOWNEST';
   }
 
   showScreen(screenId) {
@@ -100,9 +137,14 @@ export class UI {
     }
   }
 
-  drawHUD(ctx, player, boss, camera) {
+  drawHUD(ctx, game) {
+    const player = game.player;
+    if (!player) return;
+
+    const camera = game.camera;
+
     ctx.save();
-    
+
     // Apply camera shake to HUD for highly immersive impacts!
     const camShake = camera.getPos();
     const shakeOffsetX = camShake.x - camera.x;
@@ -277,22 +319,20 @@ export class UI {
     ctx.restore();
 
     // 4. Draw Boss Health Bar (if active and not dead)
+    const boss = game.activeBoss;
     if (boss && !boss.isDead) {
-      const screenW = ctx.canvas.width;
-      const screenH = ctx.canvas.height;
       const barW = 400;
       const barH = 14;
-      const bx = (screenW - barW) / 2;
-      const by = screenH - 60;
+      const bx = (VIEW_W - barW) / 2;
+      const by = VIEW_H - 60;
 
       ctx.save();
       
       // Boss Name Title
-      ctx.fillStyle = '#f5b041'; // Golden Boss text
+      ctx.fillStyle = boss.enraged ? '#f39c12' : '#f5b041'; // Golden Boss text
       ctx.font = "bold 15px 'Cinzel Decorative', Georgia, serif";
       ctx.textAlign = 'center';
-      ctx.letterSpacing = '5px';
-      ctx.fillText("FALSE KNIGHT", screenW / 2, by - 12);
+      ctx.fillText("FALSE KNIGHT", VIEW_W / 2, by - 12);
 
       // Back plate
       ctx.fillStyle = 'rgba(10, 15, 25, 0.75)';
@@ -310,16 +350,82 @@ export class UI {
         
         const grad = ctx.createLinearGradient(bx, by, bx + barW, by);
         grad.addColorStop(0, '#c0392b');
-        grad.addColorStop(1, '#ec7063');
+        grad.addColorStop(1, boss.enraged ? '#f39c12' : '#ec7063');
 
         ctx.fillStyle = grad;
         ctx.shadowBlur = 10;
-        ctx.shadowColor = '#e74c3c';
+        ctx.shadowColor = boss.enraged ? '#f39c12' : '#e74c3c';
         ctx.fillRect(bx + 2, by + 2, fillW, barH - 4);
       }
 
       ctx.restore();
     }
+
+    ctx.restore();
+
+    this.drawPrompt(ctx, game);
+    this.drawAreaTitle(ctx, game);
+  }
+
+  // Floating "E READ" / "S REST" tag above interactables
+  drawPrompt(ctx, game) {
+    const prompt = game.prompt;
+    if (!prompt || game.state !== 'PLAYING') return;
+
+    const cam = game.camera.getPos();
+    const x = prompt.x - cam.x;
+    const y = prompt.y - cam.y + Math.sin(Date.now() * 0.006) * 2;
+
+    ctx.save();
+    ctx.font = "600 11px 'Outfit', sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const w = ctx.measureText(prompt.text).width + 20;
+
+    ctx.fillStyle = 'rgba(6, 9, 15, 0.8)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - 11, w, 22, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#eaeaea';
+    ctx.fillText(prompt.text, x, y + 0.5);
+    ctx.restore();
+  }
+
+  // Area name card shown on entering a room
+  drawAreaTitle(ctx, game) {
+    const title = game.areaTitle;
+    if (!title) return;
+
+    const fadeIn = 0.6;
+    const fadeOut = 0.9;
+    let alpha = Math.min(1, title.t / fadeIn);
+    if (title.t > title.duration - fadeOut) {
+      alpha = Math.max(0, (title.duration - title.t) / fadeOut);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowBlur = 18;
+    ctx.shadowColor = 'rgba(255, 255, 255, 0.35)';
+    ctx.font = "700 30px 'Cinzel Decorative', Georgia, serif";
+    ctx.fillText(title.title, VIEW_W / 2, 150);
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.fillRect(VIEW_W / 2 - 110, 172, 220, 1);
+
+    ctx.font = "300 13px 'Outfit', sans-serif";
+    ctx.fillStyle = '#b9c6d4';
+    ctx.fillText(String(title.subtitle || '').toUpperCase(), VIEW_W / 2, 192);
 
     ctx.restore();
   }

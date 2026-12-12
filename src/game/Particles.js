@@ -8,7 +8,20 @@ export class ParticleSystem {
     this.sporeTimer = 0;
   }
 
-  update(deltaTime, player, level) {
+  clear() {
+    this.particles = [];
+    this.slashes = [];
+    this.geos = [];
+  }
+
+  // Room changes keep the ambient spores but drop everything tied to the old room
+  clearTransient() {
+    this.particles = this.particles.filter(p => p.type === 'spore');
+    this.slashes = [];
+    this.geos = [];
+  }
+
+  update(deltaTime, player, level, sound) {
     // 1. Update general particles (spores, dust, hit sparks, etc.)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
@@ -18,6 +31,8 @@ export class ParticleSystem {
         this.particles.splice(i, 1);
         continue;
       }
+
+      if (p.update) p.update(deltaTime);
 
       // Spore custom behavior: drift horizontally like a gentle breeze
       if (p.type === 'spore') {
@@ -64,7 +79,7 @@ export class ParticleSystem {
 
       const dx = pCenterX - g.x;
       const dy = pCenterY - g.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
+      const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
 
       if (dist < 150) {
         g.isVacuum = true;
@@ -86,6 +101,7 @@ export class ParticleSystem {
 
         if (dist < 15) {
           player.collectGeo(g.value);
+          if (sound) sound.playGeo();
           this.geos.splice(i, 1);
           continue;
         }
@@ -238,6 +254,15 @@ export class ParticleSystem {
         ctx.shadowBlur = 15;
         ctx.shadowColor = '#ffffff';
         ctx.stroke();
+      }
+      else if (p.type === 'glow') {
+        ctx.globalAlpha = Math.max(0, lifeRatio);
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * (0.4 + 0.6 * lifeRatio), 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.shadowBlur = 12;
+        ctx.shadowColor = p.color;
+        ctx.fill();
       }
 
       ctx.restore();
@@ -433,6 +458,7 @@ export class ParticleSystem {
       const speed = Math.random() * 120 + 80;
       
       this.particles.push({
+        type: 'glow',
         x: x,
         y: y,
         vx: Math.cos(angle) * speed,
@@ -441,7 +467,6 @@ export class ParticleSystem {
         color: color,
         life: 0.4 + Math.random() * 0.2,
         maxLife: 0.6,
-        glow: true,
         drag: 0.94
       });
     }

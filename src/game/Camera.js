@@ -2,21 +2,22 @@ export class Camera {
   constructor(width, height) {
     this.viewportWidth = width;
     this.viewportHeight = height;
-    
+
     this.x = 0;
     this.y = 0;
-    
+
     this.targetX = 0;
     this.targetY = 0;
-    
-    this.lerpSpeed = 0.08; // Smooth follow speed
+
+    this.followRate = 5;      // Exponential smoothing rate (per second)
+    this.lookAhead = 36;      // Shifts the frame toward where the knight is facing
 
     // Screen Shake settings
     this.shakeDuration = 0;
     this.shakeIntensity = 0;
     this.shakeOffsetX = 0;
     this.shakeOffsetY = 0;
-    
+
     // Bounds
     this.minX = 0;
     this.maxX = 0;
@@ -48,9 +49,9 @@ export class Camera {
     }
   }
 
-  follow(targetX, targetY, instant = false) {
-    // Center of viewport target
-    this.targetX = targetX - this.viewportWidth / 2;
+  follow(targetX, targetY, instant = false, facing = null) {
+    const lead = facing === 'left' ? -this.lookAhead : facing === 'right' ? this.lookAhead : 0;
+    this.targetX = targetX - this.viewportWidth / 2 + lead;
     this.targetY = targetY - this.viewportHeight / 2;
 
     if (instant) {
@@ -60,8 +61,8 @@ export class Camera {
   }
 
   shake(intensity, durationMs) {
-    this.shakeIntensity = intensity;
-    this.shakeDuration = durationMs;
+    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+    this.shakeDuration = Math.max(this.shakeDuration, durationMs);
   }
 
   clampX(x) {
@@ -73,26 +74,22 @@ export class Camera {
   }
 
   update(deltaTime) {
-    // Smooth lerp to target
-    let newX = this.x + (this.targetX - this.x) * this.lerpSpeed;
-    let newY = this.y + (this.targetY - this.y) * this.lerpSpeed;
-
-    this.x = this.clampX(newX);
-    this.y = this.clampY(newY);
+    // Frame-rate independent smoothing
+    const k = 1 - Math.exp(-this.followRate * deltaTime);
+    this.x = this.clampX(this.x + (this.targetX - this.x) * k);
+    this.y = this.clampY(this.y + (this.targetY - this.y) * k);
 
     // Apply Screen Shake
     if (this.shakeDuration > 0) {
       this.shakeDuration -= deltaTime * 1000;
-      
-      // Random offset based on intensity
-      this.shakeOffsetX = (Math.random() * 2 - 1) * this.shakeIntensity;
-      this.shakeOffsetY = (Math.random() * 2 - 1) * this.shakeIntensity;
 
-      // Damp shake over time
       if (this.shakeDuration <= 0) {
         this.shakeOffsetX = 0;
         this.shakeOffsetY = 0;
         this.shakeIntensity = 0;
+      } else {
+        this.shakeOffsetX = (Math.random() * 2 - 1) * this.shakeIntensity;
+        this.shakeOffsetY = (Math.random() * 2 - 1) * this.shakeIntensity;
       }
     } else {
       this.shakeOffsetX = 0;
